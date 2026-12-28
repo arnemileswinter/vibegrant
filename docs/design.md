@@ -16,7 +16,7 @@ issued.
   revokes and audits.
 - **Nothing answers without a link.** Every public path needs a valid grant link; there is nothing to probe or
   spam.
-- **An approval is a passkey assertion bound to the exact grant.**
+- **An approval is a passkey assertion that vibegrant ties to the exact grant shown.**
 - **The credential is encrypted to the agent's key**; whoever sees the link, the request or the transcript
   sees only ciphertext.
 - **Every grant expires.**
@@ -30,7 +30,7 @@ issued.
 | **Entitlement** | What can be granted: an OpenBao role, the parameters fixed or left to choose within bounds, the maximum TTL, who may approve. Owned by a team. |
 | **Grant link** | Created in the app with a passkey: a URL with an unguessable secret, the entitlements it may be used for, how many requests it accepts, and a short expiry. |
 | **Request** | Made through a grant link: entitlement, parameters, TTL, reason, the agent's public key. |
-| **Grant** | An approved request: its canonical form and the approvers' signatures. |
+| **Grant** | An approved request: its canonical form and, for each approval, the approver, the time, the hash of the grant approved and the passkey assertion that was verified for it. |
 | **Lease** | What OpenBao minted for a grant; revoking the grant revokes it. |
 | **Person** | Someone with enrolled passkeys and the app on their phone. |
 | **Team** | People who own entitlements and approve their use. |
@@ -50,7 +50,8 @@ issued.
    which link it came through, entitlement, every parameter, the effective permissions in plain terms (writes,
    exec, secret reads, admin marked), TTL, the agent's reason marked as its own words, a fingerprint of its key.
 5. **Approve.** Approve, approve narrower (shorter TTL, narrower parameters) or deny; approving takes a passkey assertion
-   for a ceremony bound to exactly that grant.
+   for a ceremony bound to exactly that grant, finished within five minutes. Where several must approve, an
+   approval also counts for a narrower grant that a later approver chooses, never for a wider one.
 6. **Mint.** vibegrant calls the entitlement's OpenBao role with the approved parameters and TTL and keeps the
    lease ID.
 7. **Delivery.** The agent polls `GET <link>/requests/<id>` until decided and receives the credential
@@ -96,12 +97,12 @@ revocation of its own leases.
 
 | Threat | Mitigation |
 |---|---|
-| Rogue agents, scanning, spam | Every public path needs a valid link secret; without one, nothing answers and nobody is notified. |
+| Rogue agents, scanning, spam | Every link and proxy path needs a valid link secret or grant token; without one it answers "not found" (or "too many requests" past the rate limit) and nobody is notified. The app's sign-in is reachable too, unless the app is on its own private listener. |
 | Link leaked | Valid for minutes and a set number of requests, limited to its entitlements; every request still needs an approval, which shows the requester's key fingerprint. |
 | Request ID or transcript leaked | The credential is encrypted to the agent's key. |
-| vibegrant taken over | Mints only entitlement roles within OpenBao's limits, each mint audited; cannot forge approvals; holds no root rights. |
+| vibegrant taken over | Mints only entitlement roles within OpenBao's limits, each mint in OpenBao's audit log; holds no root rights. OpenBao does not check approvals, so a taken-over vibegrant can mint those roles without one. It cannot make an approver's passkey assertion; each stored approval keeps the assertion for audit, but that it was given for this grant is vibegrant's own record. |
 | Misleading request | The prompt shows the canonical grant and its effects, not the agent's description. |
-| Approval replayed | Each assertion answers a one-time challenge bound to one grant. |
+| Approval replayed | Each assertion answers a one-time challenge that vibegrant ties to one grant and accepts once, within five minutes. |
 | Push spoofed | A push carries no authority; the app shows vibegrant's own state. |
 | Phone lost | Passkeys need biometrics; an administrator removes them. |
 | OpenBao sealed or down | No new grants; existing ones run to expiry. |

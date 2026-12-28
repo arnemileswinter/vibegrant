@@ -4,24 +4,30 @@ use std::time::Duration;
 
 use axum::{
     Json, Router,
-    extract::{FromRequest, Multipart, Path, Request, State},
+    extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::SemaphorePermit;
 
 use crate::{
+    guard::Source,
     model::Status,
-    state::{Ask, Shared},
+    state::{Ask, Refusal, Shared},
 };
+
+/// A request holds a public key, a reason and three short fields; nothing an agent sends needs more.
+const MAX_BODY: usize = 64 * 1024;
 
 pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/l/{secret}", get(instructions))
         .route("/l/{secret}/requests", axum::routing::post(create))
         .route("/l/{secret}/requests/{id}", get(poll))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
 }
 
 fn not_found() -> Response {
@@ -38,11 +44,36 @@ fn problem(status: StatusCode, detail: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-async fn instructions(State(s): State<Shared>, Path(secret): Path<String>) -> Response {
+/// The answer to an internal failure: the same fixed text whatever went wrong. What went wrong (OpenBao's
+/// address, its paths and its own error text) goes to the log only.
+fn unavailable(e: &anyhow::Error) -> Response {
+    tracing::error!(error = %format!("{e:#}"), "link API: internal failure");
+    problem(StatusCode::SERVICE_UNAVAILABLE, "temporarily unavailable")
+}
+
+/// Rate and concurrency limits for the link routes. They come before anything else, so a caller without a
+/// link cannot make vibegrant ask OpenBao more often than the limit allows. A 429 tells nothing about links.
+fn admit(s: &Shared, source: std::net::IpAddr) -> Result<SemaphorePermit<'_>, Response> {
+    let busy = |after: u64| {
+        let mut r = problem(StatusCode::TOO_MANY_REQUESTS, "too many requests; wait and try again");
+        if let Ok(v) = header::HeaderValue::from_str(&after.to_string()) {
+            r.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        r
+    };
+    s.limits.link.check(source).map_err(busy)?;
+    s.limits.link_slots.try_acquire().map_err(|_| busy(1))
+}
+
+async fn instructions(State(s): State<Shared>, Source(source): Source, Path(secret): Path<String>) -> Response {
+    let _slot = match admit(&s, source) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let link = match s.link_by_secret(&secret).await {
         Ok(Some(l)) => l,
         Ok(None) => return not_found(),
-        Err(e) => return problem(StatusCode::SERVICE_UNAVAILABLE, e),
+        Err(e) => return unavailable(&e),
     };
     let base = format!("{}/l/{secret}", s.settings.origin());
     let mut offers = String::new();
@@ -56,9 +87,10 @@ async fn instructions(State(s): State<Shared>, Path(secret): Path<String>) -> Re
             format!("namespace: one of {}", e.namespaces.join(", "))
         };
         offers.push_str(&format!(
-            "- {name}: {}\n  allows: {}\n  {scope}\n  ttl: at most {}\n",
+            "- {name}: {}\n  allows: {}\n  {scope}\n  ttl: {} to {}\n",
             e.description,
             e.permissions,
+            humantime::format_duration(crate::state::MIN_TTL),
             humantime::format_duration(e.max_ttl)
         ));
     }
@@ -76,7 +108,8 @@ Offered here:
    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out vibegrant.key
    openssl pkey -in vibegrant.key -pubout -out vibegrant.pub
 
-2. Ask (namespace empty for cluster-wide entitlements; reason: what you need it for, in one sentence):
+2. Ask (namespace empty for cluster-wide entitlements; reason: what you need it for, in one sentence of
+   plain text on one line; ttl in whole seconds, minutes or hours):
 
    curl -sS {base}/requests -F 'public_key=<vibegrant.pub' -F entitlement={example} \
      -F namespace= -F ttl=1h --form-string 'reason=...'
@@ -95,7 +128,9 @@ Offered here:
    export KUBECONFIG=$PWD/kubeconfig
    kubectl get ns
 
-The kubeconfig works until its ttl ends or the person revokes it. If you need more, ask again through a new link.
+The kubeconfig works until its ttl ends or the person revokes it; commands still running then (exec, logs -f,
+port-forward, watch) are cut off. If you need more, ask again through a new link. If an answer has status 429,
+wait as many seconds as its Retry-After header says and repeat the call.
 "#
     );
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
@@ -150,11 +185,15 @@ async fn read_ask(req: Request, s: &Shared) -> Result<Ask, Response> {
     })
 }
 
-async fn create(State(s): State<Shared>, Path(secret): Path<String>, req: Request) -> Response {
+async fn create(State(s): State<Shared>, Source(source): Source, Path(secret): Path<String>, req: Request) -> Response {
+    let _slot = match admit(&s, source) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     match s.link_by_secret(&secret).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_found(),
-        Err(e) => return problem(StatusCode::SERVICE_UNAVAILABLE, e),
+        Err(e) => return unavailable(&e),
     }
     let ask = match read_ask(req, &s).await {
         Ok(a) => a,
@@ -171,19 +210,34 @@ async fn create(State(s): State<Shared>, Path(secret): Path<String>, req: Reques
             })),
         )
             .into_response(),
-        Err(e) => problem(StatusCode::UNPROCESSABLE_ENTITY, e),
+        // What the agent got wrong is told to it; the link having gone meanwhile looks like no link.
+        Err(e) => match e.downcast_ref::<Refusal>() {
+            Some(r) if r.code == "not_found" => not_found(),
+            Some(r) => problem(StatusCode::UNPROCESSABLE_ENTITY, &r.text),
+            None => unavailable(&e),
+        },
     }
 }
 
-async fn poll(State(s): State<Shared>, Path((secret, id)): Path<(String, String)>) -> Response {
+async fn poll(State(s): State<Shared>, Source(source): Source, Path((secret, id)): Path<(String, String)>) -> Response {
+    let _slot = match admit(&s, source) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
     let (r, sealed) = match s.take_sealed(&secret, &id).await {
         Ok(Some(x)) => x,
         Ok(None) => return not_found(),
-        Err(e) => return problem(StatusCode::SERVICE_UNAVAILABLE, e),
+        Err(e) => return unavailable(&e),
+    };
+    // To the agent a grant whose revocation is under way is revoked: the proxy already refuses it.
+    let status = if r.status == Status::Revoking {
+        Status::Revoked
+    } else {
+        r.status.clone()
     };
     let mut body = json!({
         "id": r.id,
-        "status": r.status,
+        "status": status,
         "entitlement": r.grant.entitlement,
         "namespace": r.grant.namespace,
         "ttl_seconds": r.grant.ttl_secs,
