@@ -246,12 +246,13 @@ impl State {
 
     /// Loads the grants the proxy serves: approved ones only. A grant whose revocation was asked for
     /// (`revoking`, or still waiting in memory to be recorded) is never admitted again.
-    async fn reload_live(&self) -> Result<()> {
+    pub(crate) async fn reload_live(&self) -> Result<()> {
         let mut live = HashMap::new();
-        let unrecorded = self.unrecorded.lock().await;
+        // A copy: no lock is held while OpenBao is read.
+        let unrecorded: HashSet<String> = self.unrecorded.lock().await.keys().cloned().collect();
         for r in self.requests().await? {
             if r.status == Status::Approved
-                && !unrecorded.contains_key(&r.id)
+                && !unrecorded.contains(&r.id)
                 && let (Some(h), Some(exp)) = (r.token_hash.clone(), r.expires)
             {
                 live.insert(r.id.clone(), Live::new(r.id, r.grant.entitlement, h, exp));
@@ -281,7 +282,8 @@ impl State {
     /// The KV key of a person's entry. Only names from the catalogue ever become part of a storage path.
     fn person_key(&self, dir: &str, name: &str) -> Result<String> {
         if !self.known(name) {
-            bail!("{name:?} is not a person in the catalogue");
+            // The name is not repeated: it is whatever a caller typed, and this text goes to the log.
+            bail!("a name that is not in the catalogue was about to be used as a storage key");
         }
         Ok(format!("{dir}/{name}"))
     }
@@ -1153,6 +1155,53 @@ impl State {
             200..=299 => Ok(true),
             404 | 410 => Ok(false),
             s => Err(anyhow!("push service answered {s}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F-20: a namespace is a DNS label whatever the entitlement allows (`*` included).
+    #[test]
+    fn a_namespace_is_a_dns_label() {
+        for ok in ["shop", "a", "kube-system", "ns-1", &"a".repeat(63)] {
+            assert!(dns_label(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "Shop",
+            "-a",
+            "a-",
+            "a.b",
+            "a b",
+            "a/b",
+            "a\n",
+            "ünï",
+            "*",
+            &"a".repeat(64),
+        ] {
+            assert!(!dns_label(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn invisible_and_direction_characters_are_not_plain_text() {
+        assert!(plain_text("restart the web deployment (ticket #42), bitte prüfen"));
+        for bad in [
+            "a\nb",
+            "a\tb",
+            "a\u{0}b",
+            "a\u{85}b",
+            "a\u{200b}b",
+            "a\u{200f}b",
+            "a\u{202a}b",
+            "a\u{202e}b",
+            "a\u{2069}b",
+            "\u{feff}a",
+        ] {
+            assert!(!plain_text(bad), "{bad:?}");
         }
     }
 }

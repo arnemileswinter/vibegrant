@@ -33,8 +33,16 @@ pub struct Settings {
     pub push_hosts: Vec<String>,
     /// Calls per minute and source address to the link routes (`/l/...`); 0 turns the limit off.
     pub rate_link: u32,
-    /// Calls per minute and source address to the routes that start a sign-in or an enrolment.
+    /// Starts of a sign-in or an enrolment per minute, source address and person name; a source may start
+    /// ten times as many across all names.
     pub rate_signin: u32,
+    /// Addresses or CIDRs of proxies in front of vibegrant whose word on the client's address is taken.
+    /// Empty: the address of the connection counts and no header is read.
+    pub trusted_proxies: Vec<String>,
+    /// The header in which those proxies name the client, for example `X-Forwarded-For`.
+    pub client_addr_header: Option<String>,
+    /// Connections open at once, per listener.
+    pub max_connections: usize,
 }
 
 /// The push services of the current browsers: Chrome and its relatives, Firefox, Safari, Edge.
@@ -97,6 +105,16 @@ impl Settings {
             push_hosts: push_hosts(&var("VG_PUSH_HOSTS", Some(PUSH_HOSTS))?)?,
             rate_link: var("VG_RATE_LINK", Some("600"))?.parse().context("VG_RATE_LINK")?,
             rate_signin: var("VG_RATE_SIGNIN", Some("30"))?.parse().context("VG_RATE_SIGNIN")?,
+            trusted_proxies: std::env::var("VG_TRUSTED_PROXIES")
+                .unwrap_or_default()
+                .split(',')
+                .map(|p| p.trim().to_owned())
+                .filter(|p| !p.is_empty())
+                .collect(),
+            client_addr_header: std::env::var("VG_CLIENT_ADDR_HEADER").ok().filter(|s| !s.is_empty()),
+            max_connections: var("VG_MAX_CONNECTIONS", Some("1024"))?
+                .parse()
+                .context("VG_MAX_CONNECTIONS")?,
         })
     }
 
@@ -272,6 +290,9 @@ pub(crate) mod tests {
             push_hosts: push_hosts(PUSH_HOSTS).unwrap(),
             rate_link: 600,
             rate_signin: 30,
+            trusted_proxies: vec![],
+            client_addr_header: None,
+            max_connections: 1024,
         }
     }
 

@@ -118,6 +118,29 @@ impl Sessions {
     }
 }
 
+#[cfg(test)]
+impl Sessions {
+    /// As if `by` had passed since every ceremony in flight began.
+    pub(crate) async fn age_ceremonies(&self, by: Duration) {
+        for map in [&self.ceremonies, &self.acts] {
+            for f in map.lock().await.values_mut() {
+                f.at = f.at.checked_sub(by).expect("the clock is far enough from its start");
+            }
+        }
+    }
+
+    /// As if every session's passkey had last been checked long ago.
+    pub(crate) async fn make_checks_due(&self) {
+        for s in self.sessions.lock().await.values_mut() {
+            s.checked = 0;
+        }
+    }
+
+    pub(crate) async fn ceremonies_in_flight(&self) -> usize {
+        self.ceremonies.lock().await.len() + self.acts.lock().await.len()
+    }
+}
+
 enum Ceremony {
     Enrol {
         person: String,
@@ -270,8 +293,8 @@ fn refused(e: anyhow::Error) -> Response {
     }
 }
 
-fn limited(st: &AppState, source: std::net::IpAddr) -> Option<Response> {
-    let after = st.s.limits.signin.check(source).err()?;
+fn limited(st: &AppState, source: std::net::IpAddr, person: &str) -> Option<Response> {
+    let after = st.s.limits.signin(source, person).err()?;
     let mut r = fail(
         StatusCode::TOO_MANY_REQUESTS,
         "rate_limited",
@@ -375,7 +398,7 @@ struct EnrolStart {
 }
 
 async fn enrol_start(State(st): State<AppState>, Source(source): Source, Input(b): Input<EnrolStart>) -> Response {
-    if let Some(r) = limited(&st, source) {
+    if let Some(r) = limited(&st, source, &b.person) {
         return r;
     }
     let wrong = || fail(StatusCode::FORBIDDEN, "forbidden", "unknown person or code");
@@ -491,7 +514,7 @@ async fn passkey_challenge(st: &AppState, person: &str) -> Result<(Value, Option
 }
 
 async fn login_start(State(st): State<AppState>, Source(source): Source, Input(b): Input<LoginStart>) -> Response {
-    if let Some(r) = limited(&st, source) {
+    if let Some(r) = limited(&st, source, &b.person) {
         return r;
     }
     match passkey_challenge(&st, &b.person).await {
