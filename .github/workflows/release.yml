@@ -51,6 +51,8 @@ jobs:
           ACTOR: ${{ github.actor }}
           REPO: ghcr.io/${{ github.repository }}
           ARCH: ${{ matrix.arch }}
+          # An explicit file for the login, so that it does not depend on XDG_RUNTIME_DIR on the runner.
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/containers-auth.json
         run: |
           echo "$GH_TOKEN" | nix shell --inputs-from . nixpkgs#skopeo -c skopeo login ghcr.io -u "$ACTOR" --password-stdin
           nix shell --inputs-from . nixpkgs#skopeo -c skopeo copy \
