@@ -1,0 +1,10 @@
+{
+  "name": "vibegrant",
+  "short_name": "vibegrant",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#111318",
+  "theme_color": "#111318",
+  "icons": []
+}
