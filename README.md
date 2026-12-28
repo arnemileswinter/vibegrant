@@ -39,11 +39,22 @@ provenance attestation (`gh attestation verify oci://ghcr.io/arnemileswinter/vib
 | `VG_PUSH_CONTACT` | required | VAPID contact for push services (`mailto:` or `https:`) |
 | `VG_PUSH_HOSTS` | `fcm.googleapis.com`, `jmt17.google.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com` | Hosts a browser's push subscription may point to, comma-separated; `*.name` covers every host below `name`. vibegrant sends notifications nowhere else |
 | `VG_RATE_LINK` | `600` | Calls per minute and source address to the link paths (`/l/...`); more get `429`. `0` turns it off |
-| `VG_RATE_SIGNIN` | `30` | Calls per minute and source address that start a sign-in or an enrolment. `0` turns it off |
+| `VG_RATE_SIGNIN` | `30` | Starts of a sign-in or an enrolment per minute, source address and person name; one source may start ten times as many across all names. `0` turns it off |
+| `VG_TRUSTED_PROXIES`, `VG_CLIENT_ADDR_HEADER` | none | Addresses or CIDRs of the proxies in front of vibegrant (comma-separated), and the header in which they name the client (for example `X-Forwarded-For`). Set both or neither |
+| `VG_MAX_CONNECTIONS` | `1024` | Connections open at once, per listener; one more is closed at once |
 
-The source address is the peer of the connection. Behind a proxy that does not pass the client's address at
-the connection level, that is the proxy, and each limit then covers everybody who comes through it; raise
-the numbers accordingly, or limit in the proxy.
+The rate limits count per source address, which is the peer of the connection. Behind a proxy that is the
+proxy, so everybody who comes through it shares the limits: sign-in starts are counted per name for that
+reason, and a caller who tries one name cannot use up the allowance of another, but the totals are shared.
+If the proxy speaks HTTP to vibegrant (`VG_TLS=off`), name it in `VG_TRUSTED_PROXIES` and set
+`VG_CLIENT_ADDR_HEADER`; the limits then follow the client the proxy names. Only do this when every
+connection really comes through that proxy and the proxy sets the header itself (appending to
+`X-Forwarded-For`, or overwriting a single-value header): a caller who can reach vibegrant from a trusted
+address directly can write any client address into the header and so escape the limits. A TLS-passthrough
+proxy cannot add a header; there the limits stay per proxy.
+
+A connection that does not send its request headers within 30 seconds is closed, also an idle kept-alive
+one. Streams in progress (exec, logs, watch) are not timed; they end with their grant.
 
 vibegrant itself needs no Kubernetes permissions; OpenBao's Kubernetes engine creates and deletes the
 ServiceAccounts.

@@ -157,6 +157,11 @@ quorum = 2
 "#;
 
 pub(crate) async fn setup() -> (Shared, Shared0) {
+    setup_with(|_| {}).await
+}
+
+/// `setup` with settings that differ from the reviewer's (rate limits are off there).
+pub(crate) async fn setup_with(change: impl FnOnce(&mut Settings)) -> (Shared, Shared0) {
     let mock: Shared0 = Arc::default();
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -165,7 +170,7 @@ pub(crate) async fn setup() -> (Shared, Shared0) {
 
     let file = std::env::temp_dir().join(format!("vibegrant-sec-{}-{}.toml", std::process::id(), random_token(6)));
     std::fs::write(&file, CATALOGUE).unwrap();
-    let settings = Settings {
+    let mut settings = Settings {
         public_url: "https://grant.example.org".parse().unwrap(),
         listen: "127.0.0.1:0".into(),
         app_listen: None,
@@ -186,7 +191,11 @@ pub(crate) async fn setup() -> (Shared, Shared0) {
         push_hosts: crate::config::push_hosts(crate::config::PUSH_HOSTS).unwrap(),
         rate_link: 0,
         rate_signin: 0,
+        trusted_proxies: vec![],
+        client_addr_header: None,
+        max_connections: 1024,
     };
+    change(&mut settings);
     let s = State::new(settings).await.unwrap();
     let _ = std::fs::remove_file(file);
     (s, mock)
