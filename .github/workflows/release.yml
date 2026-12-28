@@ -28,7 +28,6 @@ jobs:
 
   # Every main commit becomes an image `sha-<commit>`; a release also gets its version tag.
   image:
-    needs: release-please
     strategy:
       matrix:
         include:
@@ -51,8 +50,10 @@ jobs:
           nix shell nixpkgs#skopeo -c skopeo copy --dest-creds "${{ github.actor }}:$GH_TOKEN" \
             docker-archive:result "docker://$REPO:sha-${GITHUB_SHA::12}-${{ matrix.arch }}"
 
+  # Also when release-please failed (e.g. without RELEASE_PLEASE_TOKEN): the commit image is published anyway.
   manifest:
     needs: [release-please, image]
+    if: ${{ !cancelled() && needs.image.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
