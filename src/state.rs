@@ -1,27 +1,136 @@
 //! Links, requests, approvals, minting and revocation: everything between the HTTP layers and OpenBao.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio::sync::Mutex;
-use tracing::warn;
-use webauthn_rs::prelude::{Passkey, Uuid, Webauthn, WebauthnBuilder};
+use sha2::Digest;
+use tokio::sync::{Mutex, watch};
+use tracing::{error, warn};
+use webauthn_rs::{
+    fake::{FakePasskeyDistribution, WebauthnFakeCredentialGenerator},
+    prelude::{CredentialID, Passkey, Uuid, Webauthn, WebauthnBuilder},
+};
 
 use crate::{
-    bao::Bao,
+    bao::{Bao, Conflict, Minted},
     config::{Catalogue, Settings},
+    guard::Limits,
     model::*,
     push::{self, Vapid},
     seal,
 };
 
+/// A pending request lapses after this long.
+pub const PENDING_SECS: u64 = 3600;
+/// Kubernetes issues no token for less than ten minutes, and a TTL below one second would be stored as 0.
+pub const MIN_TTL: Duration = Duration::from_secs(600);
+/// An enrolment code shorter than this (64 bits as hex) is not accepted.
+pub const MIN_ENROL_CODE: usize = 16;
+/// Push subscriptions per person.
+pub const MAX_PUSH: usize = 10;
+/// How often a check-and-set write starts over before it gives up.
+const CAS_TRIES: usize = 5;
+
 /// What the proxy needs to know about a live grant.
 #[derive(Clone, Debug)]
 pub struct Live {
     pub request: String,
+    /// Kept here so that a revocation can be authorised without reading OpenBao.
+    pub entitlement: String,
     pub token_hash: String,
     pub expires: u64,
+    /// Becomes true when the grant is revoked; streams that are open through the proxy watch it.
+    cut: Arc<watch::Sender<bool>>,
 }
+
+impl Live {
+    fn new(request: String, entitlement: String, token_hash: String, expires: u64) -> Self {
+        Self {
+            request,
+            entitlement,
+            token_hash,
+            expires,
+            cut: Arc::new(watch::channel(false).0),
+        }
+    }
+
+    /// Completes when the grant ends: it was revoked, or its time is up. A stream that began under the
+    /// grant ends with it.
+    pub fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut rx = self.cut.subscribe();
+        let left = Duration::from_secs(self.expires.saturating_sub(now()));
+        async move {
+            let revoked = async {
+                // A dropped sender means the grant is no longer tracked at all: that ends the stream too.
+                while !*rx.borrow_and_update() && rx.changed().await.is_ok() {}
+            };
+            tokio::select! {
+                _ = revoked => {}
+                _ = tokio::time::sleep(left) => {}
+            }
+        }
+    }
+}
+
+/// A refusal the caller caused and can correct. Its text is written in this file and is shown to the caller,
+/// with `code` for programs. Every other error is internal: it is logged, never sent to a client.
+#[derive(Debug)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub text: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+fn refusal(code: &'static str, text: impl Into<String>) -> anyhow::Error {
+    Refusal {
+        code,
+        text: text.into(),
+    }
+    .into()
+}
+
+fn invalid(text: impl Into<String>) -> anyhow::Error {
+    refusal("invalid_input", text)
+}
+
+fn forbidden(text: impl Into<String>) -> anyhow::Error {
+    refusal("forbidden", text)
+}
+
+fn not_found(text: impl Into<String>) -> anyhow::Error {
+    refusal("not_found", text)
+}
+
+fn conflict(text: impl Into<String>) -> anyhow::Error {
+    refusal("conflict", text)
+}
+
+/// The proxy no longer serves the grant, but OpenBao has not confirmed the end of its lease yet (or could not
+/// even be told). vibegrant keeps trying until it has.
+#[derive(Debug)]
+pub struct RevocationPending;
+
+impl std::fmt::Display for RevocationPending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the grant is cut off at the proxy; revoking its lease in OpenBao is still pending")
+    }
+}
+
+impl std::error::Error for RevocationPending {}
+
+const CHANGED: &str = "the request changed since you looked at it; check it and approve again";
 
 pub struct State {
     pub settings: Settings,
@@ -29,11 +138,21 @@ pub struct State {
     pub catalogue: Catalogue,
     pub webauthn: Webauthn,
     pub vapid: Vapid,
+    /// Credential IDs for names that cannot sign in, so that the first sign-in step answers alike for all.
+    decoys: WebauthnFakeCredentialGenerator<FakePasskeyDistribution>,
     http: reqwest::Client,
     /// Grant ID -> live grant, for the proxy. Rebuilt from KV at start.
     pub live: Mutex<HashMap<String, Live>>,
-    /// Serialises read-modify-write of requests and links.
-    write: Mutex<()>,
+    /// One decision at a time (approve, deny, revoke, close a link, the sweep), so that two approvals do not
+    /// both mint. It is taken only by signed-in approvers and the sweep, never on a path that needs no
+    /// sign-in. Every write is check-and-set as well, so a writer outside this process is noticed too.
+    decide: Mutex<()>,
+    /// Revocations that are in force at the proxy but could not be written to KV yet: request -> person.
+    unrecorded: Mutex<HashMap<String, String>>,
+    /// Leases minted for a grant that could not be recorded, and whose revocation failed as well.
+    orphans: Mutex<Vec<String>>,
+    /// Rate limits for the routes that need no sign-in.
+    pub limits: Limits,
 }
 
 pub type Shared = Arc<State>;
@@ -59,6 +178,33 @@ pub struct Ask {
     pub public_key_pem: String,
 }
 
+/// A Kubernetes namespace name: a DNS label.
+fn dns_label(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=63).contains(&b.len())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && b[0] != b'-'
+        && b[b.len() - 1] != b'-'
+}
+
+/// Characters that do not show, or that change how the text around them shows, have no place in a reason
+/// that a person reads before approving.
+fn plain_text(s: &str) -> bool {
+    !s.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    })
+}
+
+fn enrolment_matches(e: &Enrolment, code: &str) -> bool {
+    // The length first: `memcmp::eq` panics on unequal lengths.
+    e.expires > now()
+        && e.code.len() >= MIN_ENROL_CODE
+        && e.code.len() == code.len()
+        && openssl::memcmp::eq(e.code.as_bytes(), code.as_bytes())
+}
+
 impl State {
     pub async fn new(settings: Settings) -> Result<Shared> {
         let catalogue = Catalogue::load(&settings.entitlements)?;
@@ -75,73 +221,175 @@ impl State {
                 v
             }
         };
+        // The decoy key must be secret and the same after a restart; it is derived from the VAPID key,
+        // which is both.
+        let decoy_key = sha2::Sha256::digest(format!("vibegrant decoy credentials:{}", vapid.secret_b64()));
+        let decoys = WebauthnFakeCredentialGenerator::new(&decoy_key).map_err(|e| anyhow!("decoy generator: {e}"))?;
+        seal::signer()?;
         let s = Arc::new(Self {
+            http: push::client()?,
+            limits: Limits::new(settings.rate_link, settings.rate_signin),
             settings,
             bao,
             catalogue,
             webauthn,
             vapid,
-            http: reqwest::Client::builder().timeout(Duration::from_secs(15)).build()?,
+            decoys,
             live: Mutex::new(HashMap::new()),
-            write: Mutex::new(()),
+            decide: Mutex::new(()),
+            unrecorded: Mutex::new(HashMap::new()),
+            orphans: Mutex::new(vec![]),
         });
         s.reload_live().await?;
         Ok(s)
     }
 
+    /// Loads the grants the proxy serves: approved ones only. A grant whose revocation was asked for
+    /// (`revoking`, or still waiting in memory to be recorded) is never admitted again.
     async fn reload_live(&self) -> Result<()> {
         let mut live = HashMap::new();
-        for id in self.bao.list("requests").await? {
-            if let Some(r) = self.bao.get::<Request>(&format!("requests/{id}")).await?
-                && r.status == Status::Approved
+        let unrecorded = self.unrecorded.lock().await;
+        for r in self.requests().await? {
+            if r.status == Status::Approved
+                && !unrecorded.contains_key(&r.id)
                 && let (Some(h), Some(exp)) = (r.token_hash.clone(), r.expires)
             {
-                live.insert(
-                    r.id.clone(),
-                    Live {
-                        request: r.id,
-                        token_hash: h,
-                        expires: exp,
-                    },
-                );
+                live.insert(r.id.clone(), Live::new(r.id, r.grant.entitlement, h, exp));
             }
         }
         *self.live.lock().await = live;
         Ok(())
     }
 
+    /// Takes a grant away from the proxy and ends the streams open under it. No storage, no waiting.
+    async fn cut(&self, id: &str) -> bool {
+        match self.live.lock().await.remove(id) {
+            Some(l) => {
+                l.cut.send_replace(true);
+                true
+            }
+            None => false,
+        }
+    }
+
     // ---- persons
-
-    pub async fn person(&self, name: &str) -> Result<PersonState> {
-        Ok(self.bao.get(&format!("persons/{name}")).await?.unwrap_or_default())
-    }
-
-    pub async fn save_person(&self, name: &str, p: &PersonState) -> Result<()> {
-        self.bao.put(&format!("persons/{name}"), p).await
-    }
 
     pub fn known(&self, name: &str) -> bool {
         self.catalogue.persons.contains_key(name)
     }
 
-    /// Takes a one-time enrolment code; true if it matched and was unexpired.
+    /// The KV key of a person's entry. Only names from the catalogue ever become part of a storage path.
+    fn person_key(&self, dir: &str, name: &str) -> Result<String> {
+        if !self.known(name) {
+            bail!("{name:?} is not a person in the catalogue");
+        }
+        Ok(format!("{dir}/{name}"))
+    }
+
+    pub async fn person(&self, name: &str) -> Result<PersonState> {
+        Ok(self
+            .bao
+            .get(&self.person_key("persons", name)?)
+            .await?
+            .unwrap_or_default())
+    }
+
+    /// Reads a person's record, changes it and writes it back with check-and-set. When someone else wrote
+    /// in between (another sign-in, an administrator removing a passkey), it starts over from the new
+    /// record instead of overwriting it.
+    pub async fn update_person<R>(
+        &self,
+        name: &str,
+        mut change: impl FnMut(&mut PersonState) -> Result<R>,
+    ) -> Result<R> {
+        let key = self.person_key("persons", name)?;
+        for _ in 0..CAS_TRIES {
+            let (mut p, version) = self.bao.get_versioned::<PersonState>(&key).await?.unwrap_or_default();
+            let out = change(&mut p)?;
+            match self.bao.put_cas(&key, &p, version).await {
+                Ok(_) => return Ok(out),
+                Err(e) if e.is::<Conflict>() => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        bail!("the record of {name} kept changing");
+    }
+
+    /// Credential IDs to show for a name that has no passkey here, so that it looks like one that has.
+    /// The same name always gets the same IDs.
+    pub fn decoy_credentials(&self, name: &str) -> Vec<CredentialID> {
+        // The generator sometimes gives none, which no enrolled person has; then the next variant is taken.
+        (0u8..8)
+            .filter_map(|i| self.decoys.generate(&[name.as_bytes(), &[0, i]].concat()).ok())
+            .find(|ids| !ids.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// Whether `code` is the person's unexpired, unused enrolment code. Nothing is spent here; the code is
+    /// spent by `claim_enrolment` once a passkey has been made with it.
     pub async fn take_enrolment(&self, name: &str, code: &str) -> Result<bool> {
-        let key = format!("enrol/{name}");
+        let key = self.person_key("enrol", name)?;
         let Some(e) = self.bao.get::<Enrolment>(&key).await? else {
             return Ok(false);
         };
-        let ok =
-            e.expires > now() && openssl::memcmp::eq(e.code.as_bytes(), code.as_bytes()) && e.code.len() == code.len();
-        if ok {
-            self.bao.delete(&key).await?;
+        if e.code.len() < MIN_ENROL_CODE {
+            warn!(
+                person = name,
+                "the enrolment code is shorter than {MIN_ENROL_CODE} characters and is not accepted"
+            );
         }
-        Ok(ok)
+        Ok(enrolment_matches(&e, code))
+    }
+
+    /// Spends the code: its entry is marked as lapsed, with check-and-set, so of several callers with the
+    /// same code exactly one succeeds. Returns the entry as it was, for `end_enrolment`.
+    pub async fn claim_enrolment(&self, name: &str, code: &str) -> Result<Option<Enrolment>> {
+        let key = self.person_key("enrol", name)?;
+        let Some((e, version)) = self.bao.get_versioned::<Enrolment>(&key).await? else {
+            return Ok(None);
+        };
+        if !enrolment_matches(&e, code) {
+            return Ok(None);
+        }
+        let spent = Enrolment {
+            expires: 0,
+            ..e.clone()
+        };
+        match self.bao.put_cas(&key, &spent, version).await {
+            Ok(_) => Ok(Some(e)),
+            Err(e) if e.is::<Conflict>() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// After `claim_enrolment`: forgets the code when the passkey was stored (`unused` is `None`), or puts
+    /// it back when it was not, so that a storage fault does not cost the person their code.
+    pub async fn end_enrolment(&self, name: &str, unused: Option<Enrolment>) {
+        let Ok(key) = self.person_key("enrol", name) else {
+            return;
+        };
+        let done = match unused {
+            None => self.bao.delete(&key).await,
+            Some(e) => match self.bao.get_versioned::<Enrolment>(&key).await {
+                Ok(Some((_, version))) => self.bao.put_cas(&key, &e, version).await.map(|_| ()),
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        if let Err(e) = done {
+            // Either way the entry stays marked as lapsed, so the code cannot be used again.
+            warn!(person = name, error = %e, "the enrolment code could not be cleared");
+        }
     }
 
     pub async fn add_passkey(&self, name: &str, pk: Passkey) -> Result<()> {
-        let mut p = self.person(name).await?;
-        p.passkeys.push(pk);
-        self.save_person(name, &p).await?;
+        self.update_person(name, |p| {
+            if !p.passkeys.contains(&pk) {
+                p.passkeys.push(pk.clone());
+            }
+            Ok(())
+        })
+        .await?;
         event!("passkey_enrolled", person = name);
         Ok(())
     }
@@ -157,18 +405,18 @@ impl State {
         valid: Duration,
     ) -> Result<String> {
         if entitlements.is_empty() {
-            bail!("a link needs at least one entitlement");
+            return Err(invalid("a link needs at least one entitlement"));
         }
         for e in &entitlements {
             if !self.catalogue.may_approve(by, e) {
-                bail!("{by} may not grant {e}");
+                return Err(forbidden(format!("{by} may not grant {e}")));
             }
         }
         if max_requests == 0 || max_requests > 20 {
-            bail!("requests per link: 1 to 20");
+            return Err(invalid("requests per link: 1 to 20"));
         }
         if valid > Duration::from_secs(24 * 3600) {
-            bail!("a link is valid for at most 24 hours");
+            return Err(invalid("a link is valid for at most 24 hours"));
         }
         let secret = random_token(32);
         let link = Link {
@@ -181,7 +429,7 @@ impl State {
             used: 0,
             revoked: false,
         };
-        self.bao.put(&format!("links/{}", link.id), &link).await?;
+        self.bao.put_cas(&format!("links/{}", link.id), &link, 0).await?;
         event!(
             "link_created",
             link = link.id,
@@ -192,21 +440,34 @@ impl State {
         Ok(secret)
     }
 
-    pub async fn link_by_secret(&self, secret: &str) -> Result<Option<Link>> {
-        if secret.len() > 100 {
-            return Ok(None);
+    async fn load_link(&self, id: &LinkId) -> Result<Option<(Link, u64)>> {
+        let found = self.bao.get_versioned::<Link>(&format!("links/{id}")).await?;
+        if let Some((l, _)) = &found
+            && l.id != id.as_str()
+        {
+            bail!("KV entry links/{id} holds another link");
         }
-        let l: Option<Link> = self
-            .bao
-            .get(&format!("links/{}", sha256_hex(secret.as_bytes())))
-            .await?;
-        Ok(l.filter(|l| l.usable(now())))
+        Ok(found)
+    }
+
+    pub async fn link_by_secret(&self, secret: &str) -> Result<Option<Link>> {
+        // Anything that is not shaped like a secret is no link, and is not worth asking OpenBao about.
+        let Some(secret) = LinkSecret::parse(secret) else {
+            return Ok(None);
+        };
+        Ok(self
+            .load_link(&secret.id())
+            .await?
+            .map(|(l, _)| l)
+            .filter(|l| l.usable(now())))
     }
 
     pub async fn links(&self) -> Result<Vec<Link>> {
         let mut out = vec![];
         for id in self.bao.list("links").await? {
-            if let Some(l) = self.bao.get::<Link>(&format!("links/{id}")).await? {
+            if let Some(id) = LinkId::parse(&id)
+                && let Some((l, _)) = self.load_link(&id).await?
+            {
                 out.push(l);
             }
         }
@@ -214,61 +475,143 @@ impl State {
         Ok(out)
     }
 
+    /// Closes a link: no new requests through it, and the pending ones are refused.
     pub async fn revoke_link(&self, id: &str, by: &str) -> Result<()> {
-        let _g = self.write.lock().await;
-        let key = format!("links/{id}");
-        let mut l: Link = self.bao.get(&key).await?.context("no such link")?;
-        l.revoked = true;
-        self.bao.put(&key, &l).await?;
-        event!("link_revoked", link = id, person = by);
+        let Some(id) = LinkId::parse(id) else {
+            return Err(not_found("no such link"));
+        };
+        let _g = self.decide.lock().await;
+        let mut tries = 0;
+        loop {
+            let (mut l, version) = self.load_link(&id).await?.ok_or_else(|| not_found("no such link"))?;
+            // As for creating and listing: the link's creator, or someone who may grant what it offers.
+            if l.created_by != by && !l.entitlements.iter().any(|e| self.catalogue.may_approve(by, e)) {
+                return Err(forbidden(format!("{by} may not close this link")));
+            }
+            if l.revoked {
+                break;
+            }
+            l.revoked = true;
+            // An agent's request may count a use of the link at the same moment; then start over.
+            match self.bao.put_cas(&format!("links/{id}"), &l, version).await {
+                Ok(_) => {
+                    event!("link_revoked", link = id, person = by);
+                    break;
+                }
+                Err(e) if e.is::<Conflict>() && tries < CAS_TRIES => tries += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        for r in self.requests().await? {
+            if r.status == Status::Pending
+                && r.link == id.as_str()
+                && let Some(rid) = RequestId::parse(&r.id)
+            {
+                self.deny_for_closed_link(&rid, Some(by)).await?;
+            }
+        }
         Ok(())
+    }
+
+    /// Ends a pending request because its link was closed. The caller holds `decide`.
+    async fn deny_for_closed_link(&self, id: &RequestId, by: Option<&str>) -> Result<()> {
+        let Some((mut r, version)) = self.load(id).await? else {
+            return Ok(());
+        };
+        if r.status != Status::Pending {
+            return Ok(());
+        }
+        r.status = Status::Denied;
+        r.denied_by = by.map(str::to_owned);
+        r.denied_reason = Some("link_revoked".into());
+        match self.store(&r, version).await {
+            Ok(_) => {
+                event!(
+                    "denied",
+                    request = id,
+                    person = by.unwrap_or(""),
+                    reason = "link_revoked"
+                );
+                Ok(())
+            }
+            // It changed under us; `approve` checks the link itself, and the sweep comes back to it.
+            Err(e) if e.is::<Conflict>() => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     // ---- requests
 
     pub fn check_ask(&self, link: &Link, ask: &Ask) -> Result<()> {
         if !link.entitlements.contains(&ask.entitlement) {
-            bail!("this link does not offer {}", ask.entitlement);
+            return Err(invalid("this link does not offer that entitlement"));
         }
         let e = self
             .catalogue
             .entitlements
             .get(&ask.entitlement)
-            .context("unknown entitlement")?;
-        if ask.ttl.is_zero() || ask.ttl > e.max_ttl {
-            bail!("ttl must be between 1s and {}", humantime::format_duration(e.max_ttl));
+            .ok_or_else(|| invalid("unknown entitlement"))?;
+        if ask.ttl.subsec_nanos() != 0 || ask.ttl < MIN_TTL || ask.ttl > e.max_ttl {
+            return Err(invalid(format!(
+                "ttl must be whole seconds between {} and {}",
+                humantime::format_duration(MIN_TTL),
+                humantime::format_duration(e.max_ttl)
+            )));
         }
         if e.cluster_wide {
             if !ask.namespace.is_empty() {
-                bail!("{} is cluster-wide; leave namespace empty", ask.entitlement);
+                return Err(invalid(format!(
+                    "{} is cluster-wide; leave namespace empty",
+                    ask.entitlement
+                )));
             }
-        } else if ask.namespace.is_empty() || !e.namespaces.iter().any(|n| n == "*" || *n == ask.namespace) {
-            bail!("namespace must be one of: {}", e.namespaces.join(", "));
+        } else if !dns_label(&ask.namespace) || !e.namespaces.iter().any(|n| n == "*" || *n == ask.namespace) {
+            return Err(invalid(format!(
+                "namespace must be one of: {}",
+                e.namespaces.join(", ")
+            )));
         }
-        if ask.reason.trim().is_empty() || ask.reason.len() > 500 {
-            bail!("reason: 1 to 500 characters");
+        if ask.reason.trim().is_empty() || ask.reason.len() > 500 || !plain_text(&ask.reason) {
+            return Err(invalid(
+                "reason: 1 to 500 characters of plain text on one line (no control or invisible characters)",
+            ));
         }
         Ok(())
     }
 
     pub async fn create_request(self: &Shared, link_secret: &str, ask: Ask) -> Result<Request> {
-        let key = seal::parse_public_key(&ask.public_key_pem)?;
+        let Some(secret) = LinkSecret::parse(link_secret) else {
+            return Err(not_found("no such link"));
+        };
+        // These texts come from `seal` and name only what is wrong with the key that was sent.
+        let key = seal::parse_public_key(&ask.public_key_pem).map_err(|e| invalid(e.to_string()))?;
         let fingerprint = seal::fingerprint(&key)?;
-        let _g = self.write.lock().await;
-        let mut link = self
-            .link_by_secret(link_secret)
-            .await?
-            .ok_or_else(|| anyhow!("no such link"))?;
-        self.check_ask(&link, &ask)?;
-        link.used += 1;
-        self.bao.put(&format!("links/{}", link.id), &link).await?;
+        let public_key_pem = seal::public_key_pem(&key)?;
+        let link_id = secret.id();
+        // Counting the use is check-and-set, not under a lock: of two requests for the last use one loses
+        // and finds the link used up, and nobody without a link can hold anything up.
+        let mut tries = 0;
+        let link = loop {
+            let (mut link, version) = self
+                .load_link(&link_id)
+                .await?
+                .filter(|(l, _)| l.usable(now()))
+                .ok_or_else(|| not_found("no such link"))?;
+            self.check_ask(&link, &ask)?;
+            link.used += 1;
+            match self.bao.put_cas(&format!("links/{link_id}"), &link, version).await {
+                Ok(_) => break link,
+                Err(e) if e.is::<Conflict>() && tries < CAS_TRIES => tries += 1,
+                Err(e) => return Err(e),
+            }
+        };
         let id = random_token(12);
         let r = Request {
             id: id.clone(),
             link: link.id.clone(),
             created: now(),
             reason: ask.reason,
-            public_key_pem: ask.public_key_pem,
+            public_key_pem,
             grant: Grant {
                 request: id.clone(),
                 entitlement: ask.entitlement,
@@ -279,6 +622,9 @@ impl State {
             status: Status::Pending,
             approvals: vec![],
             denied_by: None,
+            denied_reason: None,
+            revoked_by: None,
+            revoked_at: None,
             lease_id: None,
             service_account: None,
             token_hash: None,
@@ -286,7 +632,7 @@ impl State {
             sealed: None,
             delivered: false,
         };
-        self.bao.put(&format!("requests/{id}"), &r).await?;
+        self.bao.put_cas(&format!("requests/{id}"), &r, 0).await?;
         event!(
             "request_created",
             request = id,
@@ -302,17 +648,36 @@ impl State {
         Ok(r)
     }
 
-    pub async fn request(&self, id: &str) -> Result<Option<Request>> {
-        if id.len() > 64 {
-            return Ok(None);
+    /// The record of one request and its KV version. The record must be the one that was asked for.
+    async fn load(&self, id: &RequestId) -> Result<Option<(Request, u64)>> {
+        let found = self.bao.get_versioned::<Request>(&format!("requests/{id}")).await?;
+        if let Some((r, _)) = &found
+            && r.id != id.as_str()
+        {
+            bail!("KV entry requests/{id} holds another request");
         }
-        self.bao.get(&format!("requests/{id}")).await
+        Ok(found)
+    }
+
+    /// Writes a record that was read at `version`; fails with `Conflict` if it changed since.
+    async fn store(&self, r: &Request, version: u64) -> Result<u64> {
+        let id = RequestId::parse(&r.id).context("a request with an unusable ID")?;
+        self.bao.put_cas(&format!("requests/{id}"), r, version).await
+    }
+
+    pub async fn request(&self, id: &str) -> Result<Option<Request>> {
+        let Some(id) = RequestId::parse(id) else {
+            return Ok(None);
+        };
+        Ok(self.load(&id).await?.map(|(r, _)| r))
     }
 
     pub async fn requests(&self) -> Result<Vec<Request>> {
         let mut out = vec![];
         for id in self.bao.list("requests").await? {
-            if let Some(r) = self.bao.get::<Request>(&format!("requests/{id}")).await? {
+            if let Some(id) = RequestId::parse(&id)
+                && let Some((r, _)) = self.load(&id).await?
+            {
                 out.push(r);
             }
         }
@@ -320,74 +685,133 @@ impl State {
         Ok(out)
     }
 
-    /// Hands out the sealed kubeconfig once.
+    /// Hands out the sealed kubeconfig once. Reached without sign-in: the secret and the ID are checked for
+    /// their shape before OpenBao is asked, and no lock is held; of two polls at once, check-and-set lets one
+    /// deliver.
     pub async fn take_sealed(&self, link_secret: &str, id: &str) -> Result<Option<(Request, Option<String>)>> {
-        let _g = self.write.lock().await;
-        let Some(mut r) = self.request(id).await? else {
+        let (Some(secret), Some(id)) = (LinkSecret::parse(link_secret), RequestId::parse(id)) else {
             return Ok(None);
         };
-        if r.link != sha256_hex(link_secret.as_bytes()) {
-            return Ok(None);
-        }
-        let sealed = r.sealed.take();
-        if sealed.is_some() {
+        let link = secret.id();
+        for _ in 0..CAS_TRIES {
+            let Some((mut r, version)) = self.load(&id).await? else {
+                return Ok(None);
+            };
+            if r.link != link.as_str() {
+                return Ok(None);
+            }
+            let sealed = if r.status == Status::Approved {
+                r.sealed.take()
+            } else {
+                None
+            };
+            let Some(sealed) = sealed else {
+                return Ok(Some((r, None)));
+            };
             r.delivered = true;
-            self.bao.put(&format!("requests/{id}"), &r).await?;
-            event!("delivered", request = id);
+            match self.store(&r, version).await {
+                Ok(_) => {
+                    event!("delivered", request = id);
+                    return Ok(Some((r, Some(sealed))));
+                }
+                Err(e) if e.is::<Conflict>() => continue,
+                Err(e) => return Err(e),
+            }
         }
-        Ok(Some((r, sealed)))
+        bail!("request {id} kept changing");
     }
 
     /// The grant an approver would approve, optionally narrowed.
     pub fn narrowed(&self, r: &Request, ttl: Option<Duration>, namespace: Option<String>) -> Result<Grant> {
         let mut g = r.grant.clone();
         if let Some(t) = ttl {
-            if t.is_zero() || t.as_secs() > g.ttl_secs {
-                bail!("a narrower ttl must be shorter");
+            if t.as_secs() > g.ttl_secs {
+                return Err(invalid("a narrower ttl must be shorter"));
+            }
+            if t.subsec_nanos() != 0 || t < MIN_TTL.min(Duration::from_secs(g.ttl_secs)) {
+                return Err(invalid(format!(
+                    "a narrower ttl must be whole seconds and at least {}",
+                    humantime::format_duration(MIN_TTL)
+                )));
             }
             g.ttl_secs = t.as_secs();
         }
         if let Some(ns) = namespace
             && ns != g.namespace
         {
-            bail!("the namespace cannot change");
+            return Err(invalid("the namespace cannot change"));
         }
         Ok(g)
     }
 
-    /// Records an approval of exactly `grant` (verified by passkey before this is called); mints at quorum.
+    #[cfg(test)]
     pub async fn approve(&self, id: &str, by: &str, grant: Grant) -> Result<Request> {
-        let _g = self.write.lock().await;
-        let key = format!("requests/{id}");
-        let mut r: Request = self.bao.get(&key).await?.context("no such request")?;
+        self.approve_with(id, by, grant, None).await
+    }
+
+    /// Records an approval of `grant` (verified by passkey before this is called, with `evidence` of it);
+    /// mints at quorum. `grant` must be the stored grant or a narrower one: an approval counts for the grant
+    /// it was given for and for any narrower one, never for a wider one.
+    pub async fn approve_with(&self, id: &str, by: &str, grant: Grant, evidence: Option<Evidence>) -> Result<Request> {
+        let Some(id) = RequestId::parse(id) else {
+            return Err(not_found("no such request"));
+        };
+        let _g = self.decide.lock().await;
+        let (mut r, version) = self.load(&id).await?.ok_or_else(|| not_found("no such request"))?;
         if r.status != Status::Pending {
-            bail!("the request is {:?}", r.status);
+            return Err(conflict(format!("the request is {:?}", r.status)));
+        }
+        if r.created + PENDING_SECS < now() {
+            return Err(conflict("the request is Expired"));
         }
         if !self.catalogue.may_approve(by, &r.grant.entitlement) {
-            bail!("{by} may not approve {}", r.grant.entitlement);
+            return Err(forbidden(format!("{by} may not approve {}", r.grant.entitlement)));
         }
         if r.approvals.iter().any(|a| a.person == by) {
-            bail!("{by} already approved");
+            return Err(conflict(format!("{by} already approved")));
+        }
+        // A closed link refuses its pending requests; this one may have been made just as it was closed.
+        let link = LinkId::parse(&r.link).context("a request with an unusable link ID")?;
+        if !self.load_link(&link).await?.is_some_and(|(l, _)| !l.revoked) {
+            return Err(conflict("the request is Denied: its link was closed"));
+        }
+        // The grant of this ceremony was computed when the passkey step began. Since then another approver
+        // may have narrowed the request; their approval must not end up counted for more than they saw.
+        let cur = &r.grant;
+        if grant.request != cur.request
+            || grant.entitlement != cur.entitlement
+            || grant.namespace != cur.namespace
+            || grant.key_fingerprint != cur.key_fingerprint
+            || grant.ttl_secs == 0
+        {
+            return Err(conflict(CHANGED));
+        }
+        if grant.ttl_secs > cur.ttl_secs {
+            return Err(conflict(format!("a narrower ttl must be shorter: {CHANGED}")));
         }
         let hash = grant.hash();
         // A narrower approval replaces the grant; earlier approvals of the wider one stay valid for it,
         // since it grants less.
-        if grant != r.grant {
-            r.grant = grant;
-        }
+        r.grant = grant;
         r.approvals.push(Approval {
             person: by.to_owned(),
             at: now(),
             grant_hash: hash.clone(),
+            evidence,
         });
-        event!("approved", request = id, person = by, grant = hash);
         let e = self
             .catalogue
             .entitlements
             .get(&r.grant.entitlement)
             .context("entitlement gone")?
             .clone();
+        let mut minted: Option<(Minted, Live)> = None;
         if r.approvals.len() >= e.quorum {
+            // Everything that can fail without OpenBao comes before the mint.
+            let pubkey = seal::parse_public_key(&r.public_key_pem)?;
+            if seal::fingerprint(&pubkey)? != r.grant.key_fingerprint {
+                bail!("request {id}: the stored key is not the one whose fingerprint was approved");
+            }
             let ns = if e.cluster_wide {
                 self.settings.grant_namespace.clone()
             } else {
@@ -395,73 +819,160 @@ impl State {
             };
             let ttl = Duration::from_secs(r.grant.ttl_secs);
             let m = self.bao.mint(&e.role, &ns, e.cluster_wide, ttl).await?;
+            // From here on a lease exists. It ends up in the stored record, or it is revoked.
             let server = format!("{}/k8s/{}", self.settings.origin(), r.id);
             let cluster = self.settings.public_url.host_str().unwrap_or("cluster").to_owned();
             let kc = seal::kubeconfig(&server, &cluster, &r.grant.namespace, &m.token);
-            let pubkey = seal::parse_public_key(&r.public_key_pem)?;
-            r.sealed = Some(seal::seal(&pubkey, kc.as_bytes())?);
+            match seal::seal(&pubkey, kc.as_bytes()) {
+                Ok(sealed) => r.sealed = Some(sealed),
+                Err(e) => {
+                    self.drop_lease(&m.lease_id).await;
+                    return Err(e);
+                }
+            }
             let th = sha256_hex(m.token.as_bytes());
-            let expires = now() + ttl.as_secs();
+            // The grant ends when OpenBao's lease ends, if that is sooner than what was approved.
+            let expires = now() + m.lease_secs.map_or(ttl.as_secs(), |l| l.min(ttl.as_secs()));
             r.token_hash = Some(th.clone());
             r.lease_id = Some(m.lease_id.clone());
             r.service_account = Some(m.service_account.clone());
             r.expires = Some(expires);
             r.status = Status::Approved;
-            self.live.lock().await.insert(
-                r.id.clone(),
-                Live {
-                    request: r.id.clone(),
-                    token_hash: th,
-                    expires,
-                },
-            );
+            let live = Live::new(r.id.clone(), r.grant.entitlement.clone(), th, expires);
+            minted = Some((m, live));
+        }
+        if let Err(e) = self.store(&r, version).await {
+            if let Some((m, _)) = &minted {
+                self.drop_lease(&m.lease_id).await;
+            }
+            return Err(if e.is::<Conflict>() { conflict(CHANGED) } else { e });
+        }
+        // The record is stored: only now do the events exist and does the proxy accept the token.
+        event!("approved", request = id, person = by, grant = hash);
+        if let Some((m, live)) = minted {
             event!(
                 "minted",
                 request = id,
                 lease = m.lease_id,
                 service_account = m.service_account,
-                expires = expires
+                expires = live.expires
             );
+            self.live.lock().await.insert(r.id.clone(), live);
         }
-        self.bao.put(&key, &r).await?;
         Ok(r)
     }
 
+    /// Revokes a lease that no record names. If OpenBao refuses now, the sweep tries again.
+    async fn drop_lease(&self, lease: &str) {
+        if let Err(e) = self.bao.revoke(lease).await {
+            error!(lease, error = %e, "a minted lease was not recorded and could not be revoked yet");
+            self.orphans.lock().await.push(lease.to_owned());
+        }
+    }
+
     pub async fn deny(&self, id: &str, by: &str) -> Result<()> {
-        let _g = self.write.lock().await;
-        let key = format!("requests/{id}");
-        let mut r: Request = self.bao.get(&key).await?.context("no such request")?;
+        let Some(id) = RequestId::parse(id) else {
+            return Err(not_found("no such request"));
+        };
+        let _g = self.decide.lock().await;
+        let (mut r, version) = self.load(&id).await?.ok_or_else(|| not_found("no such request"))?;
         if r.status != Status::Pending {
-            bail!("the request is {:?}", r.status);
+            return Err(conflict(format!("the request is {:?}", r.status)));
         }
         if !self.catalogue.may_approve(by, &r.grant.entitlement) {
-            bail!("{by} may not decide {}", r.grant.entitlement);
+            return Err(forbidden(format!("{by} may not decide {}", r.grant.entitlement)));
         }
         r.status = Status::Denied;
         r.denied_by = Some(by.to_owned());
-        self.bao.put(&key, &r).await?;
+        self.store(&r, version)
+            .await
+            .map_err(|e| if e.is::<Conflict>() { conflict(CHANGED) } else { e })?;
         event!("denied", request = id, person = by);
         Ok(())
     }
 
+    /// Revokes a grant. The proxy stops serving it first, at once and whatever OpenBao does. Then the
+    /// intent is recorded (`revoking`), the lease revoked in OpenBao, and the record closed (`revoked`).
+    /// `Err(RevocationPending)` means the first step is done and the rest is being retried.
     pub async fn revoke(&self, id: &str, by: &str) -> Result<()> {
-        let _g = self.write.lock().await;
-        let key = format!("requests/{id}");
-        let mut r: Request = self.bao.get(&key).await?.context("no such request")?;
-        if r.status != Status::Approved {
-            bail!("only an approved grant can be revoked");
+        let Some(id) = RequestId::parse(id) else {
+            return Err(not_found("no such request"));
+        };
+        let was_live = {
+            let mut live = self.live.lock().await;
+            match live.get(id.as_str()) {
+                Some(l) if !self.catalogue.may_approve(by, &l.entitlement) => {
+                    return Err(forbidden(format!("{by} may not revoke {}", l.entitlement)));
+                }
+                Some(_) => {
+                    if let Some(l) = live.remove(id.as_str()) {
+                        l.cut.send_replace(true);
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if was_live {
+            event!("revoke_requested", request = id, person = by);
+            self.unrecorded
+                .lock()
+                .await
+                .insert(id.as_str().to_owned(), by.to_owned());
         }
+        match self.record_revocation(&id, by).await {
+            Ok(()) => {
+                self.unrecorded.lock().await.remove(id.as_str());
+                Ok(())
+            }
+            Err(e) if e.is::<Refusal>() => {
+                self.unrecorded.lock().await.remove(id.as_str());
+                Err(e)
+            }
+            Err(e) if was_live || self.unrecorded.lock().await.contains_key(id.as_str()) => {
+                error!(request = %id, error = %format!("{e:#}"), "revocation is in force at the proxy but not complete");
+                Err(RevocationPending.into())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The durable part of a revocation; safe to repeat until it succeeds.
+    async fn record_revocation(&self, id: &RequestId, by: &str) -> Result<()> {
+        let _g = self.decide.lock().await;
+        let (mut r, mut version) = self.load(id).await?.ok_or_else(|| not_found("no such request"))?;
         if !self.catalogue.may_approve(by, &r.grant.entitlement) {
-            bail!("{by} may not revoke {}", r.grant.entitlement);
+            return Err(forbidden(format!("{by} may not revoke {}", r.grant.entitlement)));
         }
-        self.live.lock().await.remove(id);
+        match r.status {
+            Status::Approved => {
+                // The grant may not have been in this process's memory (another instance approved it).
+                self.cut(id.as_str()).await;
+                r.status = Status::Revoking;
+                r.sealed = None;
+                r.revoked_by = Some(by.to_owned());
+                r.revoked_at = Some(now());
+                version = self.store(&r, version).await?;
+            }
+            Status::Revoking => {}
+            _ => return Err(conflict("only an approved grant can be revoked")),
+        }
+        self.finish_revocation(r, version).await
+    }
+
+    /// From `revoking` to `revoked`: the lease in OpenBao, then the record. The caller holds `decide`.
+    async fn finish_revocation(&self, mut r: Request, version: u64) -> Result<()> {
         if let Some(lease) = &r.lease_id {
             self.bao.revoke(lease).await?;
         }
         r.status = Status::Revoked;
         r.sealed = None;
-        self.bao.put(&key, &r).await?;
-        event!("revoked", request = id, person = by);
+        self.store(&r, version).await?;
+        event!(
+            "revoked",
+            request = r.id,
+            person = r.revoked_by.as_deref().unwrap_or("")
+        );
         Ok(())
     }
 
@@ -474,26 +985,102 @@ impl State {
         ok.then(|| l.clone())
     }
 
-    /// Expires pending requests after an hour, grants at their end, and forgets old records after a week.
-    pub async fn sweep(&self) -> Result<()> {
+    /// Marks one request expired if, read again now and under the lock, it still is.
+    async fn expire(&self, id: &RequestId) -> Result<()> {
+        let _g = self.decide.lock().await;
+        let Some((mut r, version)) = self.load(id).await? else {
+            return Ok(());
+        };
         let t = now();
-        self.live.lock().await.retain(|_, l| l.expires > t);
-        for r in self.requests().await? {
-            let key = format!("requests/{}", r.id);
-            let expired_pending = r.status == Status::Pending && r.created + 3600 < t;
-            let expired_grant = r.status == Status::Approved && r.expires.is_some_and(|e| e <= t);
-            if expired_pending || expired_grant {
-                let _g = self.write.lock().await;
-                let mut r = r.clone();
-                r.status = Status::Expired;
-                r.sealed = None;
-                self.bao.put(&key, &r).await?;
-                event!("expired", request = r.id);
-            } else if r.status != Status::Pending && r.status != Status::Approved && r.created + 7 * 86400 < t {
-                self.bao.delete(&key).await?;
+        let lapsed = r.status == Status::Pending && r.created + PENDING_SECS < t;
+        let ended = r.status == Status::Approved && r.expires.is_some_and(|e| e <= t);
+        if !(lapsed || ended) {
+            return Ok(());
+        }
+        r.status = Status::Expired;
+        r.sealed = None;
+        match self.store(&r, version).await {
+            Ok(_) => {
+                event!("expired", request = id);
+                Ok(())
+            }
+            // It changed in this very moment; the next sweep looks again.
+            Err(e) if e.is::<Conflict>() => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Finishes what a fault left open: revocations not yet recorded, leases not yet revoked.
+    async fn retry_revocations(&self) {
+        let waiting: Vec<(String, String)> = self
+            .unrecorded
+            .lock()
+            .await
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (id, by) in waiting {
+            let Some(rid) = RequestId::parse(&id) else { continue };
+            match self.record_revocation(&rid, &by).await {
+                Ok(()) => {
+                    self.unrecorded.lock().await.remove(&id);
+                }
+                // The record says it is over anyway (expired meanwhile, or gone).
+                Err(e) if e.is::<Refusal>() => {
+                    self.unrecorded.lock().await.remove(&id);
+                }
+                Err(e) => warn!(request = id, error = %format!("{e:#}"), "revocation still pending"),
             }
         }
-        for l in self.links().await? {
+        let orphans: Vec<String> = std::mem::take(&mut *self.orphans.lock().await);
+        for lease in orphans {
+            if let Err(e) = self.bao.revoke(&lease).await {
+                warn!(lease, error = %format!("{e:#}"), "an unrecorded lease is still not revoked");
+                self.orphans.lock().await.push(lease);
+            }
+        }
+    }
+
+    /// Expires pending requests after an hour and grants at their end, completes revocations, refuses
+    /// what is pending on closed links, and forgets old records after a week.
+    pub async fn sweep(&self) -> Result<()> {
+        let t = now();
+        self.live.lock().await.retain(|_, l| {
+            let keep = l.expires > t;
+            if !keep {
+                l.cut.send_replace(true);
+            }
+            keep
+        });
+        self.retry_revocations().await;
+        let links = self.links().await?;
+        let closed: HashSet<&str> = links.iter().filter(|l| l.revoked).map(|l| l.id.as_str()).collect();
+        // This list is read without the lock and may be stale by the time a record's turn comes; every
+        // branch that writes reads its record again under the lock and writes with check-and-set.
+        for r in self.requests().await? {
+            let Some(id) = RequestId::parse(&r.id) else { continue };
+            let lapsed = r.status == Status::Pending && r.created + PENDING_SECS < t;
+            let ended = r.status == Status::Approved && r.expires.is_some_and(|e| e <= t);
+            if lapsed || ended {
+                self.expire(&id).await?;
+            } else if r.status == Status::Pending && closed.contains(r.link.as_str()) {
+                let _g = self.decide.lock().await;
+                self.deny_for_closed_link(&id, None).await?;
+            } else if r.status == Status::Revoking {
+                let _g = self.decide.lock().await;
+                if let Some((r, version)) = self.load(&id).await?
+                    && r.status == Status::Revoking
+                    && let Err(e) = self.finish_revocation(r, version).await
+                {
+                    warn!(request = %id, error = %format!("{e:#}"), "revocation still pending");
+                }
+            } else if matches!(r.status, Status::Denied | Status::Expired | Status::Revoked)
+                && r.created + 7 * 86400 < t
+            {
+                self.bao.delete(&format!("requests/{id}")).await?;
+            }
+        }
+        for l in &links {
             if l.expires + 7 * 86400 < t {
                 self.bao.delete(&format!("links/{}", l.id)).await?;
             }
@@ -504,9 +1091,11 @@ impl State {
     // ---- notifications
 
     async fn notify(&self, r: &Request) {
+        // The reason is the agent's own text. It is marked as such: on a lock screen nothing else tells
+        // it apart from what vibegrant states.
         let body = serde_json::json!({
             "title": format!("An agent asks for {}", r.grant.entitlement),
-            "body": format!("{}, {}: {}",
+            "body": format!("{}, {}. The agent says: \"{}\"",
                 if r.grant.namespace.is_empty() { "cluster-wide".to_owned() } else { format!("namespace {}", r.grant.namespace) },
                 humantime::format_duration(Duration::from_secs(r.grant.ttl_secs)),
                 r.reason.chars().take(120).collect::<String>()),
@@ -519,22 +1108,30 @@ impl State {
             for sub in &p.push {
                 match self.send_push(sub, body.as_bytes()).await {
                     Ok(true) => {}
-                    Ok(false) => gone.push(sub.clone()),
+                    Ok(false) => gone.push(sub.endpoint.clone()),
                     Err(e) => warn!(person, error = %e, "push failed"),
                 }
             }
             if !gone.is_empty() {
-                let _g = self.write.lock().await;
-                if let Ok(mut p) = self.person(&person).await {
-                    p.push.retain(|s| !gone.contains(s));
-                    let _ = self.save_person(&person, &p).await;
+                let pruned = self
+                    .update_person(&person, |p| {
+                        p.push.retain(|s| !gone.contains(&s.endpoint));
+                        Ok(())
+                    })
+                    .await;
+                if let Err(e) = pruned {
+                    warn!(person, error = %e, "dead push subscriptions were not removed");
                 }
             }
         }
     }
 
-    /// Ok(false) when the push service says the subscription is gone.
+    /// Ok(false) when the subscription is of no use any more: the push service says it is gone, or its
+    /// endpoint is not one vibegrant sends to (stored before endpoints were checked, or written by hand).
     async fn send_push(&self, sub: &PushSubscription, payload: &[u8]) -> Result<bool> {
+        if push::check_subscription(sub, &self.settings.push_hosts).is_err() {
+            return Ok(false);
+        }
         let body = push::encrypt(sub, payload)?;
         let resp = self
             .http
@@ -550,7 +1147,8 @@ impl State {
             )
             .body(body)
             .send()
-            .await?;
+            .await
+            .map_err(|e| anyhow!("{}", e.without_url()))?;
         match resp.status().as_u16() {
             200..=299 => Ok(true),
             404 | 410 => Ok(false),
@@ -558,3 +1156,7 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "security_regressions.rs"]
+pub(crate) mod security_regressions;

@@ -1,22 +1,30 @@
 //! Pass-through to the Kubernetes API for tokens vibegrant minted. Upgrades (exec, attach, port-forward)
-//! are spliced through.
+//! are spliced through. A stream lives no longer than its grant: it is cut when the grant is revoked or
+//! its time is up.
 
-use std::sync::Arc;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+    task::{Context as TaskContext, Poll},
+};
 
 use anyhow::{Context, Result};
 use axum::{
     Router,
-    body::Body,
-    extract::{Path, Request, State},
+    body::{Body, Bytes},
+    extract::{Request, State},
     http::{HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::any,
 };
+use hyper::body::{Body as HttpBody, Frame};
 use hyper_rustls::HttpsConnector;
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
     rt::{TokioExecutor, TokioIo},
 };
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::state::{Shared, event};
 
@@ -70,7 +78,64 @@ const HOP_BY_HOP: [&str; 6] = [
     "proxy-authorization",
 ];
 
-async fn forward(State(p): State<Proxy>, Path((grant, rest)): Path<(String, String)>, mut req: Request) -> Response {
+type Ended = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A response body that ends, with an error, when its grant ends. `kubectl logs -f` and watches are
+/// ordinary responses that never finish on their own.
+struct UntilEnded<B> {
+    body: B,
+    ended: Option<Ended>,
+}
+
+impl<B> HttpBody for UntilEnded<B>
+where
+    B: HttpBody<Data = Bytes> + Unpin,
+    B::Error: Into<axum::BoxError>,
+{
+    type Data = Bytes;
+    type Error = axum::BoxError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        match self.ended.as_mut().map(|e| e.as_mut().poll(cx)) {
+            // An error, not a clean end: the client must not take a cut stream for a complete answer.
+            Some(Poll::Ready(())) => {
+                self.ended = None;
+                return Poll::Ready(Some(Err("the grant ended".into())));
+            }
+            None => return Poll::Ready(None),
+            Some(Poll::Pending) => {}
+        }
+        Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into)
+    }
+}
+
+/// Copies both ways until either side closes or the grant ends; then both connections are dropped.
+async fn splice<C, U>(mut client: C, mut upstream: U, ended: impl Future<Output = ()>) -> bool
+where
+    C: AsyncRead + AsyncWrite + Unpin,
+    U: AsyncRead + AsyncWrite + Unpin,
+{
+    tokio::select! {
+        _ = tokio::io::copy_bidirectional(&mut client, &mut upstream) => false,
+        _ = ended => true,
+    }
+}
+
+async fn forward(State(p): State<Proxy>, mut req: Request) -> Response {
+    // The path as the client wrote it. A decoded path, parsed again, would turn `%2F`, `%3F` and `%23` in a
+    // resource name into a separator, a query and a fragment.
+    let Some((grant, rest)) = req
+        .uri()
+        .path()
+        .strip_prefix("/k8s/")
+        .and_then(|p| p.split_once('/'))
+        .map(|(g, r)| (g.to_owned(), r.to_owned()))
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let token = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -120,6 +185,13 @@ async fn forward(State(p): State<Proxy>, Path((grant, rest)): Path<(String, Stri
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, "upstream");
+            event!(
+                "proxied",
+                request = live.request,
+                method = method,
+                path = path,
+                status = 502
+            );
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };
@@ -135,14 +207,89 @@ async fn forward(State(p): State<Proxy>, Path((grant, rest)): Path<(String, Stri
         && let Some(client_upgrade) = client_upgrade
     {
         let upstream_upgrade = hyper::upgrade::on(&mut resp);
+        let ended = live.ended();
         tokio::spawn(async move {
-            if let (Ok(c), Ok(u)) = (client_upgrade.await, upstream_upgrade.await) {
-                let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(c), &mut TokioIo::new(u)).await;
+            if let (Ok(c), Ok(u)) = (client_upgrade.await, upstream_upgrade.await)
+                && splice(TokioIo::new(c), TokioIo::new(u), ended).await
+            {
+                event!("stream_cut", request = live.request, path = path);
             }
         });
         let (parts, _) = resp.into_parts();
         return Response::from_parts(parts, Body::empty());
     }
     let (parts, body) = resp.into_parts();
-    Response::from_parts(parts, Body::new(body))
+    Response::from_parts(
+        parts,
+        Body::new(UntilEnded {
+            body,
+            ended: Some(Box::pin(live.ended())),
+        }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use http_body_util::BodyExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// F-05: an upgraded stream (exec, port-forward) carries data while the grant lives and is closed on
+    /// both sides the moment the grant ends.
+    #[tokio::test]
+    async fn a_spliced_stream_ends_with_its_grant() {
+        let (mut agent, proxy_side_a) = tokio::io::duplex(64);
+        let (proxy_side_b, mut cluster) = tokio::io::duplex(64);
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(splice(proxy_side_a, proxy_side_b, async move {
+            let _ = ended.await;
+        }));
+
+        agent.write_all(b"ls\n").await.unwrap();
+        let mut buf = [0u8; 3];
+        cluster.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ls\n");
+        cluster.write_all(b"ok\n").await.unwrap();
+        agent.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ok\n");
+
+        end.send(()).unwrap();
+        assert!(task.await.unwrap(), "the splice must report that it was cut");
+        // Both ends see the connection closed; nothing more passes.
+        assert_eq!(agent.read(&mut buf).await.unwrap(), 0);
+        assert_eq!(cluster.read(&mut buf).await.unwrap(), 0);
+    }
+
+    /// F-05: a streaming response body (logs -f, watch) is cut with an error when the grant ends.
+    #[tokio::test]
+    async fn a_streaming_body_ends_with_its_grant() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+        let upstream = Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx));
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let mut body = UntilEnded {
+            body: upstream,
+            ended: Some(Box::pin(async move {
+                let _ = ended.await;
+            })),
+        };
+        tx.send(Ok(Bytes::from_static(b"line 1\n"))).await.unwrap();
+        let first = body.frame().await.unwrap().unwrap();
+        assert_eq!(first.into_data().unwrap(), "line 1\n");
+        // Nothing is waiting and the upstream stays open: the body is pending, as a followed log is.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), body.frame())
+                .await
+                .is_err()
+        );
+        end.send(()).unwrap();
+        assert!(
+            body.frame().await.unwrap().is_err(),
+            "the cut must be an error, not a clean end"
+        );
+        assert!(body.frame().await.is_none());
+        drop(tx);
+    }
 }

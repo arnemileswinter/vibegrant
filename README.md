@@ -24,6 +24,7 @@ provenance attestation (`gh attestation verify oci://ghcr.io/arnemileswinter/vib
 |---|---|---|
 | `VG_PUBLIC_URL` | required | Public origin, e.g. `https://grant.example.org`; also the passkey relying party |
 | `VG_LISTEN` | `0.0.0.0:8443` | Listen address |
+| `VG_APP_LISTEN` | none | A second listen address for the app (`/app`). When set, the app is served only there and not on `VG_LISTEN`, so it can stay on a private network. It uses the same TLS mode and certificate; people must still open it under the public name (the passkeys' relying party), for example through split DNS |
 | `VG_TLS` | `acme` | `acme`, or `off` for plain HTTP behind a terminating proxy |
 | `VG_ACME_PRODUCTION` | `true` | `false` uses Let's Encrypt staging |
 | `VG_BAO_ADDR` | required | OpenBao address |
@@ -36,6 +37,13 @@ provenance attestation (`gh attestation verify oci://ghcr.io/arnemileswinter/vib
 | `VG_GRANT_NAMESPACE` | `vibegrant` | Namespace of the ServiceAccounts of cluster-wide grants |
 | `VG_ENTITLEMENTS` | `/etc/vibegrant/entitlements.toml` | The catalogue |
 | `VG_PUSH_CONTACT` | required | VAPID contact for push services (`mailto:` or `https:`) |
+| `VG_PUSH_HOSTS` | `fcm.googleapis.com`, `jmt17.google.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com` | Hosts a browser's push subscription may point to, comma-separated; `*.name` covers every host below `name`. vibegrant sends notifications nowhere else |
+| `VG_RATE_LINK` | `600` | Calls per minute and source address to the link paths (`/l/...`); more get `429`. `0` turns it off |
+| `VG_RATE_SIGNIN` | `30` | Calls per minute and source address that start a sign-in or an enrolment. `0` turns it off |
+
+The source address is the peer of the connection. Behind a proxy that does not pass the client's address at
+the connection level, that is the proxy, and each limit then covers everybody who comes through it; raise
+the numbers accordingly, or limit in the proxy.
 
 vibegrant itself needs no Kubernetes permissions; OpenBao's Kubernetes engine creates and deletes the
 ServiceAccounts.
@@ -88,6 +96,17 @@ bao write auth/kubernetes/role/vibegrant bound_service_account_names=vibegrant \
   bound_service_account_namespaces=vibegrant token_policies=vibegrant token_ttl=1h
 ```
 
+vibegrant writes its records with KV v2 check-and-set (`cas`), which the policy above already allows. KV v2
+keeps old versions of every entry, and an old version of a request can still hold the encrypted kubeconfig
+after it was delivered or revoked. Give vibegrant a KV mount of its own and keep one version:
+
+```sh
+bao secrets enable -path=vibegrant-kv -version=2 kv
+bao write vibegrant-kv/config max_versions=1      # then VG_BAO_KV_MOUNT=vibegrant-kv, and the policy paths to match
+```
+
+A TTL is at least 10 minutes, in whole seconds: Kubernetes issues no shorter token.
+
 ### Enrolling a person
 
 An administrator writes a one-time code; the person opens `<public URL>/app`, enters name and code and
@@ -97,6 +116,12 @@ registers a passkey, then turns on notifications (on iOS after adding the app to
 code=$(openssl rand -hex 8); echo "$code"
 echo "{\"v\":{\"code\":\"$code\",\"expires\":$(( $(date +%s) + 3600 ))}}" | bao kv put kv/vibegrant/enrol/alice -
 ```
+
+A code has at least 16 characters and works once: it is spent when the passkey is stored, not when it is
+typed. A person's name is part of a storage path, so it cannot contain `/ \ ? # %`.
+
+To take a passkey away (a lost phone), remove it from `kv/vibegrant/persons/<name>`. Sessions opened with it
+end within a minute. Remove the phone's entry under `push` in the same record too.
 
 ## Develop
 

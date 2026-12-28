@@ -9,6 +9,9 @@ pub struct Settings {
     /// Public origin, e.g. `https://grant.example.org`; also the passkey relying party.
     pub public_url: url::Url,
     pub listen: String,
+    /// A second address for the app (`/app`). When set, the app is served there and not on `listen`, so
+    /// it can stay on a private network while links and the proxy are public.
+    pub app_listen: Option<String>,
     /// `acme` (TLS-ALPN-01 for the public name) or `off` (plain HTTP, for tests behind a terminating proxy).
     pub tls: Tls,
     pub acme_production: bool,
@@ -26,7 +29,17 @@ pub struct Settings {
     pub grant_namespace: String,
     pub entitlements: PathBuf,
     pub push_contact: String,
+    /// Hosts a Web Push endpoint may be on; `*.example.org` covers every name below `example.org`.
+    pub push_hosts: Vec<String>,
+    /// Calls per minute and source address to the link routes (`/l/...`); 0 turns the limit off.
+    pub rate_link: u32,
+    /// Calls per minute and source address to the routes that start a sign-in or an enrolment.
+    pub rate_signin: u32,
 }
+
+/// The push services of the current browsers: Chrome and its relatives, Firefox, Safari, Edge.
+pub const PUSH_HOSTS: &str =
+    "fcm.googleapis.com,jmt17.google.com,updates.push.services.mozilla.com,*.push.apple.com,*.notify.windows.com";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tls {
@@ -55,6 +68,7 @@ impl Settings {
         Ok(Self {
             public_url,
             listen: var("VG_LISTEN", Some("0.0.0.0:8443"))?,
+            app_listen: std::env::var("VG_APP_LISTEN").ok().filter(|s| !s.is_empty()),
             tls,
             acme_production: var("VG_ACME_PRODUCTION", Some("true"))? == "true",
             bao_addr: var("VG_BAO_ADDR", None)?,
@@ -80,13 +94,41 @@ impl Settings {
             grant_namespace: var("VG_GRANT_NAMESPACE", Some("vibegrant"))?,
             entitlements: var("VG_ENTITLEMENTS", Some("/etc/vibegrant/entitlements.toml"))?.into(),
             push_contact: var("VG_PUSH_CONTACT", None)?,
+            push_hosts: push_hosts(&var("VG_PUSH_HOSTS", Some(PUSH_HOSTS))?)?,
+            rate_link: var("VG_RATE_LINK", Some("600"))?.parse().context("VG_RATE_LINK")?,
+            rate_signin: var("VG_RATE_SIGNIN", Some("30"))?.parse().context("VG_RATE_SIGNIN")?,
         })
+    }
+
+    /// What a browser sends as `Origin` for the app: scheme, host and port of the public URL.
+    pub fn web_origin(&self) -> String {
+        self.public_url.origin().ascii_serialization()
     }
 
     /// The public URL without a trailing slash.
     pub fn origin(&self) -> String {
         self.public_url.as_str().trim_end_matches('/').to_owned()
     }
+}
+
+pub fn push_hosts(list: &str) -> Result<Vec<String>> {
+    let hosts: Vec<String> = list
+        .split(',')
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
+    for h in &hosts {
+        let name = h.strip_prefix("*.").unwrap_or(h);
+        if name.is_empty()
+            || !name.contains('.')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        {
+            bail!("VG_PUSH_HOSTS: {h} is not a host name");
+        }
+    }
+    Ok(hosts)
 }
 
 /// The catalogue: who exists and what can be granted. Kept in a repository, mounted as a file.
@@ -153,7 +195,18 @@ impl Catalogue {
 
     pub fn parse(text: &str) -> Result<Self> {
         let c: Catalogue = toml::from_str(text).context("entitlements file")?;
+        // A person's name is part of a KV path (`persons/<name>`, `enrol/<name>`), and a role of a mint path.
+        for name in c.persons.keys() {
+            if !crate::bao::segment_ok(name) {
+                bail!(
+                    "person {name:?}: a name cannot be empty, `.` or `..`, or contain / \\ ? # % or control characters"
+                );
+            }
+        }
         for (name, e) in &c.entitlements {
+            if !crate::bao::segment_ok(&e.role) {
+                bail!("entitlement {name}: {:?} is not an OpenBao role name", e.role);
+            }
             if e.quorum == 0 {
                 bail!("entitlement {name}: quorum must be at least 1");
             }
@@ -193,8 +246,34 @@ impl Catalogue {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Settings for tests; nothing here is reachable.
+    pub(crate) fn settings() -> Settings {
+        Settings {
+            public_url: "https://grant.example.org".parse().unwrap(),
+            listen: "127.0.0.1:0".into(),
+            app_listen: None,
+            tls: Tls::Off,
+            acme_production: false,
+            bao_addr: "http://127.0.0.1:1".into(),
+            bao_cacert: None,
+            bao_auth_role: "vibegrant".into(),
+            bao_token: Some("test".into()),
+            bao_kv_mount: "kv".into(),
+            bao_kv_prefix: "vibegrant".into(),
+            kube_api: "https://kubernetes.invalid".into(),
+            kube_ca: "/nonexistent".into(),
+            sa_token: "/nonexistent".into(),
+            grant_namespace: "vibegrant".into(),
+            entitlements: "/nonexistent".into(),
+            push_contact: "mailto:ops@example.org".into(),
+            push_hosts: push_hosts(PUSH_HOSTS).unwrap(),
+            rate_link: 600,
+            rate_signin: 30,
+        }
+    }
 
     const SAMPLE: &str = r#"
 [persons.alice]
@@ -234,6 +313,28 @@ marks = ["exec", "writes"]
     fn refuses_unreachable_quorum() {
         let bad = SAMPLE.replace("quorum = 2", "quorum = 3");
         assert!(Catalogue::parse(&bad).is_err());
+    }
+
+    /// F-01: names that become part of an OpenBao path are checked when the catalogue is loaded.
+    #[test]
+    fn refuses_names_that_could_change_a_storage_path() {
+        for bad in ["a/b", "..", "a?b", "a#b", "a%2Fb"] {
+            let text = SAMPLE.replace("[persons.bob]", &format!("[persons.bob]\n[persons.\"{bad}\"]"));
+            assert!(Catalogue::parse(&text).is_err(), "person {bad:?} was accepted");
+        }
+        assert!(Catalogue::parse(&SAMPLE.replace("vibegrant-read", "vibegrant-read/../x")).is_err());
+        assert!(Catalogue::parse(&SAMPLE.replace("[persons.bob]", "[persons.bob]\n[persons.\"Zoë Ødegård\"]")).is_ok());
+    }
+
+    #[test]
+    fn push_hosts_are_host_names() {
+        assert_eq!(
+            push_hosts(" A.example.org, *.b.example ,").unwrap(),
+            vec!["a.example.org", "*.b.example"]
+        );
+        assert!(push_hosts("https://a.example.org").is_err());
+        assert!(push_hosts("*").is_err());
+        assert!(push_hosts("localhost").is_err());
     }
 
     #[test]
