@@ -82,8 +82,8 @@ its time has its lease revoked too, in case OpenBao could not delete the Service
 
 ## 8. Audit
 
-vibegrant emits an event for every link, request, decision, mint, failed mint, delivery, proxied request and
-revocation, with link ID, grant ID, lease ID, key fingerprint, approvers and parameters, to the log store as it
+vibegrant emits an event for every link, request, decision, mint, failed mint, engine reset, delivery, proxied
+request and revocation, with link ID, grant ID, lease ID, key fingerprint, approvers and parameters, to the log store as it
 happens. With OpenBao's audit log and the Kubernetes API audit log that answers what an agent did, under which
 grant, approved by whom.
 
@@ -93,7 +93,9 @@ Entitlements, persons, passkeys, push subscriptions, links, requests and leases 
 instance's path; vibegrant is otherwise stateless. One instance per trust domain runs next to its OpenBao as
 an ordinary workload. Public: the link paths and the proxy. The app may be served on the private network only.
 vibegrant authenticates to OpenBao with its workload identity; its policy allows the entitlements' roles and
-revocation of its own leases.
+revocation of its own leases. An installation may add one rule, off by default: a write to the Kubernetes
+engine's configuration that can carry no value, with which vibegrant makes the engine read its credential
+again when the cluster refuses it.
 
 ## 10. Security
 
@@ -108,7 +110,7 @@ revocation of its own leases.
 | Push spoofed | A push carries no authority; the app shows vibegrant's own state. |
 | Phone lost | Passkeys need biometrics; an administrator removes them. |
 | OpenBao sealed or down | No new grants; existing ones run to expiry. |
-| OpenBao reachable, its Kubernetes engine refused by the cluster | No new grants; the app says so and keeps saying so until the engine has worked again. Running grants end on time by their token's expiry; their ServiceAccounts and bindings are removed once the engine works again. |
+| OpenBao reachable, its Kubernetes engine refused by the cluster | No new grants; the app says that OpenBao did not create the access, and on every waiting request when that last happened, until it has worked again. Running grants end on time by their token's expiry; their ServiceAccounts and bindings are removed once the engine works again. If the installation allows it, vibegrant has the engine read its credential again and tries once more. |
 
 ## 11. Implementation
 
