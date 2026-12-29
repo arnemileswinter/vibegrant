@@ -80,7 +80,10 @@ fails at OpenBao too. Persons are enrolled by an administrator: passkey and app,
 The app lists open links and active grants. Revoking a link refuses its pending and future requests; revoking
 a grant revokes its lease in OpenBao (its ServiceAccount is deleted) and the proxy drops it at once. A
 revocation that OpenBao cannot complete stays `revoking` and is retried until it is done. A grant that ends by
-its time has its lease revoked too, in case OpenBao could not delete the ServiceAccount when the lease ended.
+its time has its lease revoked too, in case OpenBao could not delete the ServiceAccount when the lease ended;
+its record says when OpenBao confirmed that, and is kept and retried until it does. A lease that was minted
+and could not be recorded is listed in KV until it is revoked. None of this is in memory only: a restart
+goes on where the records are.
 
 ## 8. Audit
 
@@ -93,7 +96,9 @@ grant, approved by whom.
 
 Entitlements, persons, passkeys, push subscriptions, links, requests and leases live in OpenBao KV under the
 instance's path; vibegrant is otherwise stateless. One instance per trust domain runs next to its OpenBao as
-an ordinary workload. Public: the link paths and the proxy. The app may be served on the private network only.
+an ordinary workload. Public: the link paths, the proxy and the app. The app is public by design: a person
+approves on the phone, wherever they are, while the agent that asks runs somewhere else. An installation
+whose approvers are always on its private network can give the app a listener of its own there.
 Metrics and health answers have a listener of their own, which exists only when it is configured and belongs
 on the private network; no other listener serves them.
 vibegrant authenticates to OpenBao with its workload identity; its policy allows the entitlements' roles and
@@ -105,9 +110,11 @@ again when the cluster refuses it.
 
 | Threat | Mitigation |
 |---|---|
-| Rogue agents, scanning, spam | Every link and proxy path needs a valid link secret or grant token; without one it answers "not found" (or "too many requests" past the rate limit) and nobody is notified. The token of a grant that ended within the last day is answered "this grant has ended": only its holder can ask, and learns what the next refused call would show anyway. The app's sign-in is reachable too, unless the app is on its own private listener. |
+| Rogue agents, scanning, spam | Every link and proxy path needs a valid link secret or grant token; without one it answers "not found" (or "too many requests" past the rate limit) and nobody is notified. The token of a grant that ended within the last day is answered "this grant has ended": only its holder can ask, and learns what the next refused call would show anyway. The proxy passes on nothing that a caller says about who it is or where it comes from: it sets the grant's token and the caller's address itself. |
+| Sign-in kept busy by a stranger | The app's page and the start of a sign-in or an enrolment answer anyone. Starts are limited per source address and name, and the ones a source has open under a name are its own: starting more discards only that source's older ones. Sources that share an address (one proxy in front of everybody) share those limits; see the open decision in section 12. |
+| Connections held open | A listener takes a bounded number of connections and from one source a share of them, speaks HTTP/1.1 only, and gives request headers and the bodies of link and app calls a time limit. Streams through the proxy end with their grant. |
 | Metrics or health answers read by an outsider | They are on no public listener. What they hold is counts under fixed words: no person, key, link, request, lease, path or address. |
-| Link leaked | Valid for minutes and a set number of requests, limited to its entitlements; every request still needs an approval, which shows the requester's key fingerprint. |
+| Link leaked | Valid for minutes and a set number of requests, limited to its entitlements; every request still needs an approval. The approval shows the start of the requester's key fingerprint, and the link's instructions tell the agent to show its user the same. |
 | Request ID or transcript leaked | The credential is encrypted to the agent's key. |
 | vibegrant taken over | Mints only entitlement roles within OpenBao's limits, each mint in OpenBao's audit log; holds no root rights. OpenBao does not check approvals, so a taken-over vibegrant can mint those roles without one. It cannot make an approver's passkey assertion; each stored approval keeps the assertion for audit, but that it was given for this grant is vibegrant's own record. |
 | Misleading request | The prompt shows the canonical grant and its effects, not the agent's description. |
@@ -115,6 +122,7 @@ again when the cluster refuses it.
 | Push spoofed | A push carries no authority; the app shows vibegrant's own state. |
 | Phone lost | Passkeys need biometrics; an administrator removes them. |
 | OpenBao sealed or down | No new grants; existing ones run to expiry. |
+| vibegrant's KV path read by someone else | They hold its TLS key, its ACME account key, the key that signs push notifications, the phones' push addresses and unspent enrolment codes; kubeconfigs in requests stay encrypted to their agents. The path is for vibegrant and the administrator who enrols people. |
 | OpenBao reachable, its Kubernetes engine refused by the cluster | No new grants; the app says that OpenBao did not create the access, and on every waiting request when that last happened, until it has worked again. Running grants end on time by their token's expiry; their ServiceAccounts and bindings are removed once the engine works again. If the installation allows it, vibegrant has the engine read its credential again and tries once more. |
 
 ## 11. Implementation
@@ -131,5 +139,30 @@ chosen by testing candidates for HTTP serving, WebAuthn, Web Push, the OpenBao c
   access.
 - The passkey as approval credential: weaker than the root credential, limited to links, approving and
   revoking.
-- Whether the app is public or private-network only.
+- How a sign-in is kept available to its person when everybody reaches vibegrant from one address (behind a
+  TLS-passthrough proxy the limits and the open sign-in starts are per proxy, so a stranger who starts
+  sign-ins under a person's name can still crowd that person out for as long as they keep at it). Two ways,
+  which do not exclude each other:
+  - Sign-in without a name, with passkeys the phone finds by itself (discoverable credentials). There is then
+    no start under a name, so nothing to crowd out per person; the answer that names a person's
+    passkey IDs and the difference between known and unknown names go away with it. Cost: every person
+    enrols again with a passkey that is stored as discoverable, the sign-in page and the enrolment change,
+    and a passkey that a device cannot store that way (some hardware keys with full storage) cannot be used.
+  - The PROXY protocol from named proxies, so that limits and connection shares follow the real client also
+    through TLS passthrough. Cost: the proxy has to speak it and every connection has to come through it (a
+    direct caller could claim any address), one more thing to configure wrongly, and a stranger with many
+    addresses is only slowed down, not shut out.
+- Whether the agent holds the Kubernetes token at all. The restrictive way: the kubeconfig carries a token of
+  vibegrant's own that is worth nothing at the API server, and the proxy puts the real one in. An agent that
+  leaks its kubeconfig then leaks nothing that works anywhere but through the proxy, and a revocation is
+  complete the moment the proxy drops the grant. Cost: vibegrant stores every live token (today it keeps a
+  hash), so its KV path and its memory become worth as much as all running grants. The other way is today's:
+  the agent holds the real token and the proxy only compares it; nothing to steal from vibegrant, but the
+  token works for whoever reaches the API server directly until its lease is revoked.
+- Whether vibegrant may list its own leases in OpenBao, to find and revoke one that a mint created without
+  an answer reaching vibegrant. The restrictive way: no; vibegrant revokes only leases it was told the ID of,
+  and a mint that got no answer is reported for an administrator to look up
+  (`bao list sys/leases/lookup/kubernetes/creds/<role>`). Cost: such a lease lives until its TTL ends. The other way:
+  the policy allows `sys/leases/lookup/kubernetes/creds/vibegrant-*` with `list`, which in OpenBao needs
+  `sudo` on that path. Cost: a `sudo` capability in the policy of a public-facing service.
 - Which entitlements exist and their maximum TTLs.
