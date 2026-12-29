@@ -29,6 +29,8 @@ export interface Link {
   revoked_by?: string | null; revoked_at?: number | null;
   _opt?: boolean; _closed?: boolean;
 }
+/** GET health. `minting`: set while creating access fails, with the time (seconds) since when. */
+export interface Health { minting: { failing_since: number } | null }
 export interface PushDevice { id: string; service: string | null; added: number }
 /** A WebAuthn step that the server started: its handle and the options for the browser, with binary fields as base64url. */
 export interface Ceremony<Options> { ceremony: string; options: { publicKey: Options } }

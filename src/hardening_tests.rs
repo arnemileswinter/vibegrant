@@ -242,6 +242,105 @@ async fn the_app_api_does_not_pass_on_internal_errors() {
     assert!(v["ref"].is_string());
 }
 
+/// Approves `id` through the routes, passkey check included; returns the answer of the last step.
+async fn approve_by_passkey(base: &str, session: &str, phone: &mut Authenticator, id: &str) -> reqwest::Response {
+    let path = format!("/app/api/requests/{id}/approve");
+    let start: Value = call(base, "POST", &path, session, Some(json!({})))
+        .await
+        .json()
+        .await
+        .unwrap();
+    call(
+        base,
+        "POST",
+        "/app/api/act/finish",
+        session,
+        Some(json!({ "ceremony": start["ceremony"], "credential": phone.assert(&start["options"]) })),
+    )
+    .await
+}
+
+async fn minting(base: &str, session: &str) -> Value {
+    let resp = call(base, "GET", "/app/api/health", session, None).await;
+    assert_eq!(resp.status(), 200);
+    resp.json::<Value>().await.unwrap()["minting"].clone()
+}
+
+/// OpenBao answers, but its Kubernetes engine cannot create the access: the app is told exactly that, with
+/// a reference and nothing of OpenBao's text, and not that the storage is down. Nothing is approved, and
+/// the fault is remembered until a mint succeeds.
+#[tokio::test]
+async fn a_mint_that_openbao_cannot_do_is_not_reported_as_storage_being_down() {
+    let (s, mock) = setup().await;
+    let base = serve_app(&s).await;
+    let mut phone = Authenticator::new();
+    let session = enrol(&s, &base, "alice", &phone).await;
+    let r = pending_request(&s, "read", "").await;
+    assert!(minting(&base, &session).await.is_null());
+    assert_eq!(call(&base, "GET", "/app/api/health", "", None).await.status(), 401);
+
+    let unauthorized = r#"{"errors":["1 error occurred:\n\t* failed to create RoleBinding/ClusterRoleBinding 'x' for y: Unauthorized\n\n"]}"#;
+    mock.lock().unwrap().fail_mint = Some((500, unauthorized.into()));
+    let before = now();
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 500);
+    let body = fin.text().await.unwrap();
+    assert_no_internals(&body);
+    assert!(!body.contains("Unauthorized"), "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "mint_failed");
+    assert_eq!(v["error"], "the access could not be created");
+    assert!(v["ref"].as_str().is_some_and(|r| !r.is_empty()));
+    let rec = stored(&mock, &format!("requests/{}", r.id));
+    assert_eq!(rec["status"], "pending");
+    assert_eq!(rec["approvals"], json!([]), "an approval was stored without its access");
+    assert!(mock.lock().unwrap().revoked.is_empty());
+    assert!(s.authorize(&r.id, "tok-1").await.is_none());
+    let health = minting(&base, &session).await;
+    let since = health["failing_since"].as_u64().expect("the fault is not remembered");
+    assert!(since >= before && since <= now());
+    assert_no_internals(&health.to_string());
+
+    // A refusal that concerns this one request says nothing about the next: it does not replace the fault,
+    // and alone it would not be remembered.
+    mock.lock().unwrap().fail_mint = Some((400, r#"{"errors":["ttl is above the role's limit"]}"#.into()));
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 500);
+    assert_eq!(fin.json::<Value>().await.unwrap()["code"], "mint_failed");
+    assert_eq!(minting(&base, &session).await["failing_since"], since);
+
+    // OpenBao itself unavailable is still that.
+    mock.lock().unwrap().fail_mint = Some((503, r#"{"errors":["Vault is sealed"]}"#.into()));
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 503);
+    assert_eq!(fin.json::<Value>().await.unwrap()["code"], "storage_unavailable");
+
+    mock.lock().unwrap().fail_mint = None;
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 200, "{}", fin.text().await.unwrap());
+    assert_eq!(fin.json::<Value>().await.unwrap()["status"], "approved");
+    assert!(
+        minting(&base, &session).await.is_null(),
+        "a mint succeeded, the fault is over"
+    );
+}
+
+/// A refusal of one mint alone is not a standing fault.
+#[tokio::test]
+async fn a_refused_mint_is_not_remembered_as_a_fault_of_the_engine() {
+    let (s, mock) = setup().await;
+    let r = pending_request(&s, "read", "").await;
+    mock.lock().unwrap().fail_mint = Some((400, r#"{"errors":["ttl is above the role's limit"]}"#.into()));
+    let e = s.approve(&r.id, "alice", r.grant.clone()).await.unwrap_err();
+    assert!(e.is::<crate::bao::MintFailed>());
+    assert!(s.engine_failing_since().is_none());
+    // An answer without a lease or a token is no mint either.
+    mock.lock().unwrap().fail_mint = Some((200, r#"{"data":{}}"#.into()));
+    let e = s.approve(&r.id, "alice", r.grant.clone()).await.unwrap_err();
+    assert!(e.is::<crate::bao::MintFailed>());
+    assert!(s.engine_failing_since().is_none());
+}
+
 /// F-17. The first sign-in step answers alike for a person without a passkey and for a name nobody has,
 /// and the same name gets the same credential IDs every time.
 #[tokio::test]
