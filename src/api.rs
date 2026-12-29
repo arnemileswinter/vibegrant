@@ -103,6 +103,8 @@ hold. Never print or share the private key or the decrypted kubeconfig.
 
 Offered here:
 {offers}
+Ask for the least access and the shortest time that does the job: the person sees both and decides on them.
+
 1. Make a key pair and keep the private key to yourself:
 
    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out vibegrant.key

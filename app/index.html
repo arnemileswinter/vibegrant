@@ -2,60 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#111318">
-<link rel="manifest" href="/app/manifest.webmanifest">
+<meta name="vibegrant-root" content="">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f5f5f6">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#151617">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="stylesheet" href="./app.css">
 <title>vibegrant</title>
-<style>
-  :root { color-scheme: dark; --bg:#111318; --card:#1b1e26; --fg:#e8e8ec; --dim:#9aa0ad; --ok:#3ecf8e; --warn:#f5a524; --bad:#f3555a; }
-  * { box-sizing: border-box; }
-  body { margin:0; font: 16px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
-  main { max-width: 640px; margin: 0 auto; padding: 16px; }
-  h1 { font-size: 22px; margin: 4px 0 16px; } h2 { font-size: 17px; margin: 24px 0 8px; color: var(--dim); }
-  .card { background: var(--card); border-radius: 12px; padding: 14px; margin: 10px 0; }
-  .card.focus { outline: 2px solid var(--warn); }
-  .row { display:flex; gap:8px; flex-wrap: wrap; align-items:center; margin-top: 10px; }
-  button { font: inherit; border: 0; border-radius: 10px; padding: 10px 14px; background:#2b2f3a; color: var(--fg); }
-  button.ok { background: var(--ok); color:#06140d; font-weight:600; } button.bad { background: var(--bad); color:#fff; }
-  input, select { font: inherit; padding: 9px 10px; border-radius: 10px; border: 1px solid #333846; background:#0d0f14; color:var(--fg); }
-  .dim { color: var(--dim); font-size: 14px; } .mono { font-family: ui-monospace, monospace; font-size: 13px; word-break: break-all; }
-  .mark { display:inline-block; font-size:12px; padding:2px 8px; border-radius:99px; background: var(--warn); color:#1d1300; margin-right:4px; font-weight:600; }
-  .mark.admin, .mark.secrets, .mark.node { background: var(--bad); color:#fff; }
-  .quote { border-left: 3px solid #333846; padding-left: 10px; color: var(--dim); font-style: italic; }
-  nav { display:flex; gap:8px; } nav button.on { background:#3a4050; }
-  #msg { min-height: 20px; color: var(--warn); }
-</style>
 </head>
 <body>
-<main>
-  <h1>vibegrant</h1>
-  <div id="msg"></div>
-  <section id="signin" hidden>
-    <div class="card">
-      <div class="row"><input id="name" placeholder="your name" autocomplete="username webauthn"></div>
-      <div class="row"><button class="ok" id="login">Sign in with passkey</button></div>
-    </div>
-    <div class="card">
-      <div class="dim">First time on this device: your administrator gave you a code.</div>
-      <div class="row"><input id="code" placeholder="enrolment code"><button id="enrol">Enrol a passkey</button></div>
-    </div>
-  </section>
-  <section id="home" hidden>
-    <nav><button id="tab-req" class="on">Requests</button><button id="tab-links">Links</button><button id="push">Notifications</button><button id="logout">Sign out</button></nav>
-    <div id="requests"></div>
-    <div id="links" hidden>
-      <h2>New link</h2>
-      <div class="card">
-        <div id="ents"></div>
-        <div class="row"><label class="dim">requests <input id="nreq" type="number" min="1" max="20" value="1" style="width:5em"></label>
-          <label class="dim">valid <select id="valid"><option>15m</option><option>1h</option><option>8h</option></select></label></div>
-        <div class="row"><button class="ok" id="mklink">Create link</button></div>
-        <div id="newlink"></div>
-      </div>
-      <h2>Links</h2><div id="linklist"></div>
-    </div>
-  </section>
-</main>
-<script src="/app/app.js"></script>
+<div id="root"></div>
+<noscript><p class="noscript">vibegrant needs JavaScript to talk to your passkey.</p></noscript>
+<script src="./app.js"></script>
 </body>
 </html>

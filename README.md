@@ -56,6 +56,14 @@ proxy cannot add a header; there the limits stay per proxy.
 A connection that does not send its request headers within 30 seconds is closed, also an idle kept-alive
 one. Streams in progress (exec, logs, watch) are not timed; they end with their grant.
 
+### Serving under a path
+
+`VG_PUBLIC_URL` may have a path, for example `https://example.org/vibegrant`. Links, the proxy address in the
+kubeconfig, the app (`/vibegrant/app/`) and its session cookie then all live below that path, and vibegrant
+answers there and at the root, so the proxy in front may strip the path before it forwards a request or keep
+it. The app reads the path from one tag that vibegrant writes into its page
+(`<meta name="vibegrant-root" content="/vibegrant/">`) and has no address of its own built in.
+
 vibegrant itself needs no Kubernetes permissions; OpenBao's Kubernetes engine creates and deletes the
 ServiceAccounts.
 
