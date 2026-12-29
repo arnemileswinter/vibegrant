@@ -1,7 +1,7 @@
 //! Links, requests, approvals, minting and revocation: everything between the HTTP layers and OpenBao.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     sync::Arc,
     time::Duration,
@@ -152,7 +152,8 @@ pub struct State {
     /// Leases that no live grant names and that OpenBao could not revoke yet: minted for a grant that could
     /// not be recorded, or of a grant that ended while OpenBao could not remove what it had created.
     orphans: Mutex<Vec<String>>,
-    /// Whether OpenBao's Kubernetes engine failed when it was last used. In memory, of this instance.
+    /// Whether the cluster refused the credential of OpenBao's Kubernetes engine when it was last used. In
+    /// memory, of this instance.
     engine: std::sync::Mutex<Engine>,
     /// Rate limits for the routes that need no sign-in.
     pub limits: Limits,
@@ -162,9 +163,9 @@ pub type Shared = Arc<State>;
 
 #[derive(Default)]
 struct Engine {
-    /// Since when it fails, and how.
-    failing: Option<(u64, EngineFault)>,
-    /// Leases it could not revoke. When one of them is revoked after all, it works again.
+    /// When its credential was first and last refused, with no success since.
+    refused: Option<(u64, u64)>,
+    /// Leases it could not revoke for that reason. When one of them is revoked after all, it works again.
     stuck: HashSet<String>,
 }
 
@@ -287,13 +288,10 @@ impl State {
 
     // ---- OpenBao's Kubernetes engine
 
-    /// Since when the engine fails (Unix time), if its last use failed.
-    pub fn engine_failing_since(&self) -> Option<u64> {
-        self.engine
-            .lock()
-            .expect("engine state")
-            .failing
-            .map(|(since, _)| since)
+    /// When the engine's credential was first and last refused (Unix time), if nothing has worked since.
+    /// It says what was seen, not what is: nothing asks the engine in between.
+    pub fn engine_refused(&self) -> Option<(u64, u64)> {
+        self.engine.lock().expect("engine state").refused
     }
 
     fn engine_failed(&self, fault: EngineFault, lease: Option<&str>) {
@@ -301,7 +299,8 @@ impl State {
             return;
         }
         let mut e = self.engine.lock().expect("engine state");
-        e.failing.get_or_insert((now(), fault));
+        let t = now();
+        e.refused = Some((e.refused.map_or(t, |(first, _)| first), t));
         e.stuck.extend(lease.map(str::to_owned));
     }
 
@@ -309,9 +308,46 @@ impl State {
         *self.engine.lock().expect("engine state") = Engine::default();
     }
 
+    /// After the cluster refused the engine's credential: has the engine read it again, if the setting
+    /// allows that. `true`: the same call is worth one more try.
+    async fn engine_reset(&self, after: &str) -> bool {
+        if !self.settings.bao_engine_reset {
+            return false;
+        }
+        match self.bao.reset_engine().await {
+            Ok(()) => {
+                event!("engine_reset", after = after);
+                true
+            }
+            Err(e) => {
+                warn!(error = %format!("{e:#}"), "VG_BAO_ENGINE_RESET is set, but OpenBao did not take the write to kubernetes/config");
+                false
+            }
+        }
+    }
+
+    /// Mints, and once more if the engine's credential was refused and the engine could be reset.
+    async fn mint(&self, role: &str, namespace: &str, cluster_wide: bool, ttl: Duration) -> Result<Minted> {
+        let first = self.bao.mint(role, namespace, cluster_wide, ttl).await;
+        let refused = |e: &anyhow::Error| e.downcast_ref::<MintFailed>().is_some_and(|f| f.fault.stands());
+        match first {
+            Err(e) if refused(&e) && self.engine_reset("mint").await => {
+                self.bao.mint(role, namespace, cluster_wide, ttl).await
+            }
+            other => other,
+        }
+    }
+
     /// Revokes a lease, and notes what the answer says about the engine.
     async fn revoke_lease(&self, lease: &str) -> Result<()> {
-        match self.bao.revoke(lease).await {
+        let mut answer = self.bao.revoke(lease).await;
+        if let Err(e) = &answer
+            && bao::revoke_fault(e).is_some_and(EngineFault::stands)
+            && self.engine_reset("revoke").await
+        {
+            answer = self.bao.revoke(lease).await;
+        }
+        match answer {
             Ok(()) => {
                 // An answer for a lease that is already gone says nothing about the engine.
                 if self.engine.lock().expect("engine state").stuck.contains(lease) {
@@ -882,7 +918,7 @@ impl State {
                 r.grant.namespace.clone()
             };
             let ttl = Duration::from_secs(r.grant.ttl_secs);
-            let m = match self.bao.mint(&e.role, &ns, e.cluster_wide, ttl).await {
+            let m = match self.mint(&e.role, &ns, e.cluster_wide, ttl).await {
                 Ok(m) => m,
                 Err(err) => {
                     if let Some(f) = err.downcast_ref::<MintFailed>() {
@@ -1123,13 +1159,17 @@ impl State {
                 Err(e) => warn!(request = id, error = %format!("{e:#}"), "revocation still pending"),
             }
         }
-        let orphans: Vec<String> = std::mem::take(&mut *self.orphans.lock().await);
-        for lease in orphans {
+        // One that fails ends the round: the rest would likely fail alike, and each may take as long as
+        // OpenBao is given to answer. It goes to the back, so that no lease holds up the others for good.
+        let mut orphans: VecDeque<String> = std::mem::take(&mut *self.orphans.lock().await).into();
+        while let Some(lease) = orphans.pop_front() {
             if let Err(e) = self.revoke_lease(&lease).await {
-                warn!(lease, error = %format!("{e:#}"), "a lease is still not revoked");
-                self.orphans.lock().await.push(lease);
+                warn!(lease, waiting = orphans.len() + 1, error = %format!("{e:#}"), "a lease is still not revoked");
+                orphans.push_back(lease);
+                break;
             }
         }
+        self.orphans.lock().await.extend(orphans);
     }
 
     /// Expires pending requests after an hour and grants at their end, completes revocations, refuses

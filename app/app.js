@@ -452,6 +452,7 @@
     rate_limited: (u3, e3) => ({ text: `Too many tries. ${u3} Wait ${e3 instanceof ApiError && e3.retryAfter ? `${e3.retryAfter} seconds` : "a minute"}, then try again.` }),
     storage_unavailable: (u3) => ({ text: `vibegrant cannot reach its storage (OpenBao), which keeps the requests and hands out access. ${u3} Try again in a minute. If it keeps failing, tell your administrator.`, down: "storage" }),
     mint_failed: (u3) => ({ text: `vibegrant reached OpenBao, but OpenBao did not create the access in the cluster. ${u3} Trying again is unlikely to help. Give your administrator the reference below.` }),
+    mint_unanswered: (u3) => ({ text: `vibegrant reached OpenBao, but OpenBao did not say in time whether it created the access in the cluster. ${u3} If it was created after all, nobody received it, and it ends by itself. You can try again. If it keeps failing, give your administrator the reference below.` }),
     unknown: (u3, e3) => ({ text: `vibegrant refused this${e3 instanceof ApiError && e3.status ? ` (code ${e3.status})` : ""}. ${u3} Try again. If it keeps failing, show the technical detail to your administrator.` })
   };
   var msg = (e3) => String(e3?.message || "");
@@ -560,7 +561,7 @@
     requests: [],
     links: [],
     loaded: false,
-    /** Set while the server says that creating access fails. */
+    /** Set when the server's last try to create or remove access was refused by the cluster. */
     minting: null,
     view: "",
     target: null,
@@ -1199,7 +1200,7 @@
         u3.note = { kind: "err", lead: "Not approved.", code: "conflict", raw: String(e3.message || ""), text: `This request changed while you were confirming. ${what} Nothing was approved. Look at it again and decide.` };
       }
       emit();
-      if (u3.note.gone || u3.note.down || u3.note.code === "mint_failed") refresh();
+      if (u3.note.gone || u3.note.down || u3.note.code === "mint_failed" || u3.note.code === "mint_unanswered") refresh();
     }
   }
   async function settle(id, what, closeToo = "") {
@@ -2964,10 +2965,12 @@
       ] }),
       moreOpen(u3) && /* @__PURE__ */ a3(Details, { r: r3, u: u3, kind: kind2, sel }),
       kind2 === "ask" && S2.minting && /* @__PURE__ */ a3("p", { class: "fail-line", id: "m-" + id, role: "status", children: [
-        /* @__PURE__ */ a3("strong", { children: "New access cannot be created at the moment. " }),
-        "It first failed ",
-        /* @__PURE__ */ a3(Ago, { t: S2.minting.failing_since }),
-        ". Approving will probably fail until your administrator has repaired OpenBao's Kubernetes engine."
+        /* @__PURE__ */ a3("strong", { children: [
+          "Creating access last failed ",
+          /* @__PURE__ */ a3(Ago, { t: S2.minting.last_failed || S2.minting.failing_since }),
+          ". "
+        ] }),
+        "The cluster did not accept OpenBao's sign-in. Approving tries again: it works if your administrator has repaired that since, and fails again if not."
       ] }),
       /* @__PURE__ */ a3(FailLine, { note: u3.note }),
       kind2 === "ask" && u3.note && u3.note.where !== "minor" && /* @__PURE__ */ a3(NoteBox, { class: "note said", role: "alert", note: u3.note }),
@@ -3613,7 +3616,6 @@
   // src/app.tsx
   function Sync() {
     const state = S2.sync, down = DOWN[S2.stale && S2.stale.down || "other"];
-    const upToDate = S2.minting ? "No new access" : "Up to date";
     return /* @__PURE__ */ a3(
       "button",
       {
@@ -3623,11 +3625,11 @@
         "data-state": state === "done" ? "live" : state,
         hidden: S2.phase !== "app",
         "aria-busy": state === "busy" ? "true" : void 0,
-        "aria-label": state === "busy" ? "Updating the lists" : state === "stale" ? `${down[1]} The lists are old. Update now` : S2.minting ? "The lists are up to date, but new access cannot be created at the moment. Update now" : "Up to date: everything here updates by itself. Update now",
+        "aria-label": state === "busy" ? "Updating the lists" : state === "stale" ? `${down[1]} The lists are old. Update now` : "Up to date: everything here updates by itself. Update now",
         onClick: () => refresh({ manual: true }),
         children: [
           /* @__PURE__ */ a3("span", { class: "sync-dot", "aria-hidden": "true" }),
-          /* @__PURE__ */ a3("span", { id: "sync-text", children: state === "busy" ? "Updating" : state === "done" ? "Updated" : state === "stale" ? down[0] : upToDate })
+          /* @__PURE__ */ a3("span", { id: "sync-text", children: state === "busy" ? "Updating" : state === "done" ? "Updated" : state === "stale" ? down[0] : "Up to date" })
         ]
       }
     );

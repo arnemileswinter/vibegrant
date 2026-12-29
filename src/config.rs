@@ -22,6 +22,9 @@ pub struct Settings {
     pub bao_token: Option<String>,
     pub bao_kv_mount: String,
     pub bao_kv_prefix: String,
+    /// Whether vibegrant may make OpenBao's Kubernetes engine read its credential again, by a write to
+    /// `kubernetes/config` that names no value, when the cluster refuses the one the engine holds.
+    pub bao_engine_reset: bool,
     pub kube_api: String,
     pub kube_ca: PathBuf,
     pub sa_token: PathBuf,
@@ -88,6 +91,11 @@ impl Settings {
             bao_token: std::env::var("VG_BAO_TOKEN").ok().filter(|s| !s.is_empty()),
             bao_kv_mount: var("VG_BAO_KV_MOUNT", Some("kv"))?,
             bao_kv_prefix: var("VG_BAO_KV_PREFIX", Some("vibegrant"))?,
+            bao_engine_reset: match var("VG_BAO_ENGINE_RESET", Some("false"))?.as_str() {
+                "true" => true,
+                "false" => false,
+                other => bail!("VG_BAO_ENGINE_RESET: {other} is neither true nor false"),
+            },
             kube_api: var("VG_KUBE_API", Some("https://kubernetes.default.svc"))?,
             kube_ca: var(
                 "VG_KUBE_CA",
@@ -287,6 +295,7 @@ pub(crate) mod tests {
             bao_token: Some("test".into()),
             bao_kv_mount: "kv".into(),
             bao_kv_prefix: "vibegrant".into(),
+            bao_engine_reset: false,
             kube_api: "https://kubernetes.invalid".into(),
             kube_ca: "/nonexistent".into(),
             sa_token: "/nonexistent".into(),
