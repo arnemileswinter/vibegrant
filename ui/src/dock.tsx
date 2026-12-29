@@ -32,7 +32,7 @@ function ToastEl({ t }: { t: Toast }) {
     <div class={"toast" + (t.err ? " is-err" : "") + (t.go ? " has-act" : "") + (t.leaving ? " is-leaving" : "")}>
       <p>{t.text}</p>
       {t.go && <a class="btn" href={t.go} onClick={() => { S.toasts = S.toasts.filter((x) => x !== t); emit(); }}>{t.label}</a>}
-      {t.err && <Btn onClick={() => leaveToast(t)}>OK</Btn>}
+      {(t.err || t.go) && <Btn aria-label={t.err ? undefined : "Close this message"} onClick={() => leaveToast(t)}>{t.err ? "OK" : "\u2715"}</Btn>}
     </div>
   );
 }

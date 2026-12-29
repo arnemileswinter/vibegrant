@@ -477,7 +477,7 @@
   };
   var riskWords = (marks) => {
     const m3 = marks || [];
-    return !m3.length ? "no risk marks" : `${riskOf(m3) === "high" ? "high risk" : "risk"}: ${m3.join(", ")}`;
+    return !m3.length ? "no special risk marked" : `${riskOf(m3) === "high" ? "high risk" : "risk"}: ${m3.join(", ")}`;
   };
   var kindRank = (e3) => !e3 ? 9 : { none: 0, raised: 1, high: 2 }[riskOf(e3.marks)] * 10 + e3.marks.length;
   var parseMax = (e3) => parseDur(e3.max_ttl);
@@ -495,6 +495,20 @@
     const t3 = r3.approval_times[r3.approvals.length - 1];
     if (!r3.expires || !t3) return r3.ttl_seconds;
     return Math.max(1, Math.min(r3.ttl_seconds, r3.expires - t3));
+  }
+  var askedMore = (r3) => r3.asked_ttl_seconds && r3.asked_ttl_seconds > r3.ttl_seconds ? r3.asked_ttl_seconds : 0;
+  function ranOf(r3) {
+    const start = r3.approval_times[r3.approvals.length - 1];
+    if (!r3.expires || !start) return null;
+    const end = (r3.status === "revoked" || r3.status === "revoking") && r3.revoked_at ? Math.min(r3.revoked_at, r3.expires) : r3.expires;
+    return Math.max(0, end - start);
+  }
+  function endedAt(r3) {
+    if ((r3.status === "revoked" || r3.status === "revoking") && r3.revoked_at) return r3.revoked_at;
+    if (r3.status === "approved" && r3.expires) return r3.expires;
+    if (r3.status === "expired") return r3.expires || r3.created + 3600;
+    if (r3.status === "denied" && r3.denied_at) return r3.denied_at;
+    return r3.created;
   }
   var cutShort = (r3) => !!r3.expires && r3.status !== "pending" && spanOf(r3) < r3.ttl_seconds - 30;
   var LADDER = [600, 900, 1800, 3600, 7200, 14400, 28800, 43200, 86400];
@@ -571,7 +585,6 @@
     bumped: false,
     stepsSeen: false,
     stepsOpen: false,
-    scopeOpen: null,
     keep: null,
     warned: 0,
     making: null,
@@ -622,6 +635,8 @@
   var waitingOn = (id) => S2.requests.filter((r3) => r3.link === id && r3.status === "pending").length;
   var restOf = (r3) => r3.approvers.filter((p3) => !r3.approvals.includes(p3) && !isMe(p3)).map(clean);
   var linkMarks = (l3) => [...new Set(l3.entitlements.flatMap((n2) => entOf(n2)?.marks || []))];
+  var isWide2 = () => (document.getElementById("shell")?.clientWidth || 0) >= 896;
+  var moreOpen = (u3) => u3.more === void 0 ? isWide2() : u3.more;
   var chosen = (r3, u3) => u3.ttl && u3.ttl < r3.ttl_seconds ? u3.ttl : r3.ttl_seconds;
   function accessOf(l3) {
     const reqs = reqsOf(l3.id);
@@ -651,7 +666,7 @@
   function handover() {
     const p3 = S2.push;
     if ((p3.devices || []).some((d3) => d3.id !== p3.here)) return "Approve here, or from the notification on your other device. This view follows by itself.";
-    return (document.getElementById("shell")?.clientWidth || 0) >= 896 ? "Approve here, or open vibegrant on your phone. This view follows by itself." : "";
+    return isWide2() ? "Approve here, or open vibegrant on your phone. This view follows by itself." : "";
   }
   var toastId = 0;
   var dropToast = (t3) => {
@@ -714,6 +729,12 @@
         linkEdge = Math.min(linkEdge, l3.expires);
       } else if (mineLink(l3) && !S2.requests.some((r3) => r3.link === l3.id)) L2.unused.push(l3);
     }
+    L2.need.sort((a4, b) => a4.created - b.created);
+    L2.mine.sort((a4, b) => a4.created - b.created);
+    L2.live.sort((a4, b) => a4.expires - b.expires);
+    L2.past.sort((a4, b) => endedAt(b) - endedAt(a4));
+    L2.ready.sort((a4, b) => a4.expires - b.expires);
+    L2.unused.sort((a4, b) => b.created - a4.created);
     const known = S2.knownAsks || /* @__PURE__ */ new Set();
     for (const r3 of L2.need) {
       if (known.has(r3.id) || S2.firstPaint || S2.view !== "history" && S2.view !== "settings") continue;
@@ -867,7 +888,8 @@
     clearTimeout(pollTimer);
     if (S2.phase !== "app" || document.hidden) return;
     const busy = S2.requests.some((r3) => r3.status === "pending" || r3.status === "approved" && !r3.delivered) || S2.links.some(isOpen);
-    const watching = S2.view === "request" && !!S2.stage && ["ready", "ask", "mine"].includes(S2.stage.stage);
+    const x3 = S2.view === "request" ? shown() : null;
+    const watching = S2.view === "request" && !!S2.stage && (["ready", "ask", "mine"].includes(S2.stage.stage) || S2.stage.stage === "live" && !!x3?.r && !x3.r.delivered);
     pollTimer = window.setTimeout(() => refresh({ poll: true }), S2.stale ? 8e3 : watching ? 2e3 : busy ? 5e3 : 2e4);
   }
   function setSync(state) {
@@ -970,6 +992,7 @@
       }
     }
     S2.toasts = S2.toasts.filter((t3) => !t3.go || !(view === "now" || t3.go === location.hash));
+    if (prev && prev !== view && (view === "request" || view === "give")) S2.toasts = S2.toasts.filter((t3) => t3.err || t3.go);
     if (prev !== view) S2.motion = prev && !calm() ? { back: (DEPTH[view] || 1) < (DEPTH[prev] || 1) } : null;
     emit();
     if (prev !== view) {
@@ -1035,11 +1058,10 @@
     S2.phase = "app";
     S2.view = "";
     route();
-    if (welcome) {
+    if (welcome && !stepsState().fresh) {
       toast(welcome);
       emit();
     }
-    if (welcome && !store.get("vibegrant-legend-" + S2.me.person)) openLegend(true);
     if (pushSupported()) navigator.serviceWorker.register(at("sw.js"), { scope: APP }).catch(() => {
     });
   }
@@ -1154,7 +1176,6 @@
       O2.set(id, { patch: { status: res.status, approved_by_me: true, approvals: [...r3.approvals, me().person], approval_times: [...r3.approval_times, now()], ttl_seconds: ttl, expires: done2 ? now() + ttl : null }, seq: S2.seq });
       u3.busy = null;
       u3.ttl = void 0;
-      u3.more = false;
       u3.edit = false;
       showResult(id, done2 ? { kind: "approved", word: "Approved", text: "" } : { kind: "waiting", word: "Waiting", text: "" });
       refresh();
@@ -1173,7 +1194,7 @@
       if (u3.note.gone || u3.note.down) refresh();
     }
   }
-  async function settle(id, what) {
+  async function settle(id, what, closeToo = "") {
     const r3 = request(id), u3 = ui(id);
     if (!r3 || u3.busy) return;
     const done2 = what === "deny" ? "Denied" : "Stopped";
@@ -1181,7 +1202,6 @@
     u3.note = null;
     u3.kept = null;
     u3.busy = { what };
-    u3.more = false;
     u3.edit = false;
     const o4 = { patch: what === "deny" ? { status: "denied", denied_by: me().person } : { status: "revoked" }, hold: true, seq: Infinity, wait: false };
     O2.set(id, o4);
@@ -1204,6 +1224,7 @@
       }
       if (!here) toast(what === "deny" ? `Denied ${nameOf(r3)}.` : `Stopped ${nameOf(r3)}. The agent has lost this access.`);
       emit();
+      if (closeToo) await closeLink(closeToo);
       refresh();
     } catch (e3) {
       O2.delete(id);
@@ -1236,7 +1257,7 @@
   }, "arm");
   function toggleMore(id, isLink) {
     touch(id, isLink, (u3) => {
-      u3.more = !u3.more;
+      u3.more = !moreOpen(u3);
     }, "more");
     document.getElementById("m-" + id)?.scrollIntoView({ block: "nearest", behavior: calm() ? "auto" : "smooth" });
   }
@@ -1319,6 +1340,10 @@
       u3.copied = true;
       u3.fresh = { what: "copied", at: performance.now() };
       u3.note = { where: "copy", kind: "ok", lead: "Copied.", text: "Now paste it to your agent." };
+      setTimeout(() => {
+        u3.copied = false;
+        emit();
+      }, 4e3);
     } else u3.note = { where: "copy", kind: "err", lead: "Not copied.", text: "The browser did not allow it. The link is selected: copy it by hand." };
     emit();
     if (!ok) {
@@ -1456,7 +1481,7 @@
     p3.busy = true;
     p3.note = null;
     emit();
-    let note = null;
+    let note = turnOn ? null : { kind: "ok", lead: "Turned off.", text: "Turn the switch on again to undo." };
     try {
       if (turnOn) {
         const reg = await navigator.serviceWorker.register(at("sw.js"), { scope: APP });
@@ -1831,7 +1856,7 @@
       word
     ] });
   }
-  var END_ICON = { ...STATE_ICON, closed: "x" };
+  var END_ICON = { ...STATE_ICON };
   function EndWord({ s: s3, word, age }) {
     return /* @__PURE__ */ a3("p", { ...useAged("stamp end-word", age), "data-s": s3, children: [
       /* @__PURE__ */ a3(Icon, { name: END_ICON[s3] || "clock" }),
@@ -1890,9 +1915,9 @@
     if (u3.arm !== what) return null;
     return /* @__PURE__ */ a3("div", { class: "confirm-box", role: "group", "aria-label": labels.q, children: [
       /* @__PURE__ */ a3("p", { class: "confirm-q", children: labels.q }),
-      /* @__PURE__ */ a3("div", { class: "confirm-go", children: [
-        /* @__PURE__ */ a3(Btn, { onClick: onKeep, "data-act": "keep", "data-k": "keep", children: labels.keep }),
-        /* @__PURE__ */ a3(Btn, { class: "confirm", onClick: onYes, "data-act": what, "data-k": "yes", children: labels.yes })
+      /* @__PURE__ */ a3("div", { class: "confirm-go confirm-stack", children: [
+        /* @__PURE__ */ a3(Btn, { class: "confirm", onClick: onYes, "data-act": what, "data-k": "yes", children: labels.yes }),
+        /* @__PURE__ */ a3(Btn, { onClick: onKeep, "data-act": "keep", "data-k": "keep", children: labels.keep })
       ] })
     ] });
   }
@@ -1900,12 +1925,16 @@
     const level = riskOf(marks), n2 = level === "high" ? 3 : level === "raised" ? 2 : 0;
     return /* @__PURE__ */ a3("span", { class: "meter", "data-level": level, children: [
       /* @__PURE__ */ a3("span", { class: "meter-bars", "aria-hidden": "true", children: [1, 2, 3].map((i3) => /* @__PURE__ */ a3("i", { class: i3 <= n2 ? "is-on" : void 0 })) }),
-      !bare && /* @__PURE__ */ a3("span", { class: "meter-w", children: level === "high" ? "High risk" : level === "raised" ? "Medium risk" : "No risk marked" })
+      !bare && /* @__PURE__ */ a3("span", { class: "meter-w", children: level === "high" ? "High risk" : level === "raised" ? "Medium risk" : "No special risk" })
     ] });
   }
   var MARK_WORDS = Object.entries(MARKS).map(([x3, means]) => [x3, means, markIcon(x3)]);
+  function sortMarks(marks) {
+    const order = Object.keys(MARKS), rank = (x3) => order.includes(x3) ? order.indexOf(x3) : order.length;
+    return (marks || []).slice().sort((a4, b) => rank(a4) - rank(b));
+  }
   function MarksBig({ marks, u: u3, onTip }) {
-    const m3 = marks || [];
+    const m3 = sortMarks(marks);
     if (!m3.length) return null;
     const open = u3.tip && m3.includes(u3.tip) ? u3.tip : null;
     return /* @__PURE__ */ a3($, { children: [
@@ -1933,6 +1962,21 @@
       ] })
     ] });
   }
+  function MarksSmall({ marks }) {
+    const m3 = sortMarks(marks);
+    if (!m3.length) return null;
+    return /* @__PURE__ */ a3("span", { class: "marks-s", children: m3.map((x3) => /* @__PURE__ */ a3("span", { class: "mark-s" + (HIGH.includes(x3) ? " hi" : ""), "data-mark": x3, children: [
+      /* @__PURE__ */ a3(Icon, { name: markIcon(x3) }),
+      /* @__PURE__ */ a3("b", { "data-x": "1", children: clean(x3) })
+    ] })) });
+  }
+  function Asks({ l: l3 }) {
+    const left = Math.max(0, l3.max_requests - l3.used);
+    return /* @__PURE__ */ a3("span", { class: "askn", children: [
+      /* @__PURE__ */ a3("span", { class: "asks-signs", "aria-hidden": "true", children: l3.max_requests <= 6 ? Array.from({ length: l3.max_requests }, (_3, i3) => /* @__PURE__ */ a3("span", { class: i3 < l3.used ? "is-used" : void 0, children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })) : /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) }) }),
+      /* @__PURE__ */ a3("span", { class: "asks-n", "data-x": "1", children: l3.used ? `${left} of ${l3.max_requests} left` : l3.max_requests === 1 ? "1 request" : `${l3.max_requests} requests` })
+    ] });
+  }
   function Avatar({ p: p3, state, age }) {
     return /* @__PURE__ */ a3("span", { ...useAged("av" + (isMe(p3) ? " is-me" : "") + (state ? " is-" + state : ""), age), children: [
       /* @__PURE__ */ a3("span", { "data-x": "1", children: initialOf(p3) }),
@@ -1955,19 +1999,15 @@
   function TargetNode({ t: t3, compact, name }) {
     return /* @__PURE__ */ a3("span", { class: "dg-node dg-target", children: [
       /* @__PURE__ */ a3("span", { class: "dg-g", children: /* @__PURE__ */ a3(Grid, { wide: t3.wide, idle: t3.idle, form: compact ? "right" : "down" }) }),
-      name ? /* @__PURE__ */ a3("span", { class: "dg-l", children: name }) : t3.wide ? /* @__PURE__ */ a3("span", { class: "dg-l", children: compact ? "cluster" : "whole cluster" }) : t3.names.length ? /* @__PURE__ */ a3("span", { class: "dg-l dg-name", "data-x": "1", children: t3.names.map(clean).join(", ") }) : null
+      name ? /* @__PURE__ */ a3("span", { class: "dg-l", children: name }) : t3.wide ? /* @__PURE__ */ a3("span", { class: "dg-l", "data-x": "1", children: compact ? "cluster" : "whole cluster" }) : t3.names.length ? /* @__PURE__ */ a3("span", { class: "dg-l dg-name", "data-x": "1", children: t3.names.map(clean).join(", ") }) : null
     ] });
   }
-  var canText = (can) => {
-    const c3 = can || [];
-    return c3.length > 2 ? initialOf(c3[0]) + "+" : c3.map(initialOf).join("");
-  };
   var LinkWire = ({ used, name }) => /* @__PURE__ */ a3("span", { class: "wire wire-link", "data-s": used ? "solid" : "dashed", children: [
     /* @__PURE__ */ a3("span", { class: "wire-line", children: /* @__PURE__ */ a3("span", { class: "wire-ic", children: /* @__PURE__ */ a3(Icon, { name: "link" }) }) }),
     name !== void 0 && /* @__PURE__ */ a3("span", { class: "dg-l", children: name })
   ] });
   function AccWire({ m: m3, labels = true }) {
-    const slots = m3.slots.map((s3, i3) => s3.open ? /* @__PURE__ */ a3(OpenSlot, { mine: s3.mine, text: s3.mine ? initialOf(me().person) : canText(s3.can) }) : /* @__PURE__ */ a3(Avatar, { p: s3.p, state: "done", age: m3.fresh && i3 >= m3.fresh.from ? m3.fresh.age : null }));
+    const slots = m3.slots.map((s3, i3) => s3.open ? s3.mine ? /* @__PURE__ */ a3(OpenSlot, { mine: true, text: initialOf(me().person) }) : /* @__PURE__ */ a3("span", { class: "av is-open", children: /* @__PURE__ */ a3(Icon, { name: "person" }) }) : /* @__PURE__ */ a3(Avatar, { p: s3.p, state: "done", age: m3.fresh && i3 >= m3.fresh.from ? m3.fresh.age : null }));
     const got = m3.slots.filter((s3) => !s3.open).length;
     const gate = slots.length ? /* @__PURE__ */ a3("span", { class: "gate", children: slots }) : null;
     const wire2 = (s3, line, label) => /* @__PURE__ */ a3("span", { class: "wire wire-acc", "data-s": s3, "data-cut": s3 === "cut" ? m3.cut || void 0 : void 0, children: [
@@ -1976,7 +2016,8 @@
     ] });
     if (m3.access === "gate") return wire2("gate", gate, m3.names ? /* @__PURE__ */ a3("span", { class: "dg-l", children: m3.names.acc }) : /* @__PURE__ */ a3("span", { class: "dg-l", children: [
       /* @__PURE__ */ a3("span", { "data-x": "1", children: `${got} of ${slots.length}` }),
-      " approved"
+      " approved",
+      m3.gateNote && /* @__PURE__ */ a3("span", { class: "dg-note", children: m3.gateNote })
     ] }));
     if (m3.access === "live") return wire2("live", [/* @__PURE__ */ a3("span", { class: "pulse" }), gate], /* @__PURE__ */ a3("span", { class: "dg-l dg-live", children: "live" }));
     if (m3.access === "cut") {
@@ -1986,10 +2027,7 @@
           /* @__PURE__ */ a3(Icon, { name: END_ICON[m3.cut || ""] || "x" }),
           m3.cutBy && /* @__PURE__ */ a3(Avatar, { p: m3.cutBy, state: "ender" })
         ] })
-      ], m3.span ? /* @__PURE__ */ a3("span", { class: "dg-l dg-span", children: [
-        /* @__PURE__ */ a3(Ring, {}),
-        /* @__PURE__ */ a3("span", { "data-x": "1", children: m3.span })
-      ] }) : null);
+      ], m3.span ? /* @__PURE__ */ a3("span", { class: "dg-l dg-span", children: m3.span }) : null);
     }
     return wire2("none", null);
   }
@@ -2003,7 +2041,10 @@
       /* @__PURE__ */ a3(LinkWire, { used: m3.used, name: n2 ? n2.link : void 0 }),
       /* @__PURE__ */ a3("span", { class: "dg-node dg-agent" + (m3.idle ? " is-idle" : ""), children: [
         /* @__PURE__ */ a3("span", { class: "dg-g", children: /* @__PURE__ */ a3(Bot, { fetched: m3.fetched }) }),
-        !c3 && /* @__PURE__ */ a3("span", { class: "dg-l", children: "agent" })
+        !c3 && /* @__PURE__ */ a3("span", { class: "dg-l", children: [
+          "agent",
+          m3.agentNote && /* @__PURE__ */ a3("span", { class: "dg-note", "data-x": "1", children: m3.agentNote })
+        ] })
       ] }),
       // a link in a row or on its own view ends at the agent: whose it is and whether an agent has used it
       !m3.short && /* @__PURE__ */ a3(AccWire, { m: m3, labels: !c3 }),
@@ -2026,25 +2067,27 @@
           /* @__PURE__ */ a3(Meter, { marks: e3.marks })
         ] }),
         /* @__PURE__ */ a3("span", { class: "ent-max", children: [
-          /* @__PURE__ */ a3(Sr, { children: " access up to " }),
           /* @__PURE__ */ a3(Ring, {}),
-          /* @__PURE__ */ a3("span", { "data-x": "1", children: max ? dur(max) : e3.max_ttl })
+          /* @__PURE__ */ a3("span", { children: [
+            "access up to ",
+            /* @__PURE__ */ a3("b", { "data-x": "1", children: max ? dur(max) : e3.max_ttl })
+          ] })
         ] })
       ] }),
       /* @__PURE__ */ a3("span", { class: "ent-desc", "data-x": "1", children: e3.description || "" }),
-      /* @__PURE__ */ a3("span", { class: "row-dg", children: [
-        /* @__PURE__ */ a3(Sr, { children: e3.cluster_wide ? " whole cluster. " : ` one namespace: ${names.map(clean).join(", ")}. ` }),
-        /* @__PURE__ */ a3("span", { class: "dg dg-s", "aria-hidden": "true", children: /* @__PURE__ */ a3(TargetNode, { t: { wide: e3.cluster_wide, names }, compact: true }) }),
-        e3.marks.length > 0 && /* @__PURE__ */ a3(Sr, { children: ` ${e3.marks.map(clean).join(", ")}. ` }),
-        q > 1 && /* @__PURE__ */ a3("span", { class: "gate", "aria-hidden": "true", children: Array.from({ length: q }, (_3, i3) => /* @__PURE__ */ a3(OpenSlot, { mine: i3 === 0, text: i3 === 0 ? initialOf(me().person) : void 0 })) }),
-        /* @__PURE__ */ a3(Sr, { children: q === 1 ? " needs 1 approval" : ` needs ${q} approvals` })
+      /* @__PURE__ */ a3("span", { class: "ent-facts", children: [
+        /* @__PURE__ */ a3("span", { class: "ent-fact", children: [
+          /* @__PURE__ */ a3(Grid, { wide: e3.cluster_wide, form: "bare" }),
+          /* @__PURE__ */ a3("span", { "data-x": "1", children: e3.cluster_wide ? "whole cluster" : names.map(clean).join(", ") })
+        ] }),
+        /* @__PURE__ */ a3(MarksSmall, { marks: e3.marks }),
+        q > 1 ? /* @__PURE__ */ a3("span", { class: "ent-fact ent-q", children: [
+          /* @__PURE__ */ a3("span", { class: "gate", "aria-hidden": "true", children: Array.from({ length: q }, (_3, i3) => /* @__PURE__ */ a3(OpenSlot, { mine: i3 === 0, text: i3 === 0 ? initialOf(me().person) : void 0 })) }),
+          /* @__PURE__ */ a3("b", { children: `${q} approvals` })
+        ] }) : /* @__PURE__ */ a3(Sr, { children: " needs 1 approval" })
       ] })
     ] });
   }
-  var OfferSigns = ({ l: l3 }) => /* @__PURE__ */ a3("span", { class: "offer-signs", "aria-hidden": "true", children: l3.entitlements.map((n2) => {
-    const e3 = entOf(n2);
-    return /* @__PURE__ */ a3(Grid, { wide: !!e3?.cluster_wide, idle: !e3, form: "bare" });
-  }) });
 
   // src/dock.tsx
   var DOWN = {
@@ -2073,7 +2116,7 @@
         S2.toasts = S2.toasts.filter((x3) => x3 !== t3);
         emit();
       }, children: t3.label }),
-      t3.err && /* @__PURE__ */ a3(Btn, { onClick: () => leaveToast(t3), children: "OK" })
+      (t3.err || t3.go) && /* @__PURE__ */ a3(Btn, { "aria-label": t3.err ? void 0 : "Close this message", onClick: () => leaveToast(t3), children: t3.err ? "OK" : "✕" })
     ] });
   }
   function Condition() {
@@ -2144,9 +2187,9 @@
     const what = `${clean(r3.entitlement)}, ${whereText(r3)}`;
     const out = [
       `An agent that has ${whose(l3)} asked at ${at2(r3.created)}.${l3 && l3.max_requests > 1 ? ` Agents used this link ${l3.used} of ${l3.max_requests} times.` : ""}`,
-      kind2 === "live" ? `It has ${what} until ${at2(r3.expires)}.` : kind2 === "past" ? `It asked for ${what}, for ${durWords(r3.ttl_seconds)}.` : `It asks for ${what}, for ${durWords(r3.ttl_seconds)}.${sel && sel < r3.ttl_seconds ? ` You chose ${durWords(sel)}.` : ""}`,
+      kind2 === "live" ? `It has ${what} until ${at2(r3.expires)}.${askedMore(r3) ? ` It asked for ${durWords(askedMore(r3))}; ${durWords(r3.ttl_seconds)} was approved.` : ""}` : kind2 === "past" ? !r3.expires ? `It asked for ${what}, for ${durWords(askedMore(r3) || r3.ttl_seconds)}.` : askedMore(r3) ? `It asked for ${what}, for ${durWords(askedMore(r3))}. A shorter time was approved: ${durWords(r3.ttl_seconds)}.` : `It asked for ${what}. Access was approved for ${durWords(r3.ttl_seconds)}.` : `It asks for ${what}, for ${durWords(askedMore(r3) || r3.ttl_seconds)}.${askedMore(r3) ? ` Another approver shortened it to ${durWords(r3.ttl_seconds)}.` : ""}${sel && sel < r3.ttl_seconds ? ` You chose ${durWords(sel)}.` : ""}`,
       `${period(r3.description || "This kind of access is no longer in the catalogue")}${r3.permissions ? ` Allows: ${period(r3.permissions)}` : ""}`,
-      risk(m3, "No risk marks on this kind of access.")
+      risk(m3, "Your administrator marked no special risk on this kind of access.")
     ];
     if (kind2 === "ask") out.push(`Needs ${need === 1 ? "1 approval" : `${need} approvals`}.${got.length ? ` Approved by ${names}.` : ""}${open > 1 ? ` Open: yours and ${open - 1 === 1 ? "1 more" : `${open - 1} more`}, from ${others}. Access starts after the last approval.` : " Open: yours. Access starts at once when you approve."}`);
     else if (kind2 === "mine") out.push(`Needs ${need} approvals. Approved by ${names}. Open: ${open === 1 ? "1 approval" : `${open} approvals`}, from ${others}. No access yet.`);
@@ -2164,17 +2207,17 @@
       if (mineLink(l3)) out.push(S2.issued.has(l3.id) ? "Copy the link now and give it to your agent. vibegrant shows it only here, this one time. After you leave this page it cannot be shown again; the link itself keeps working." : "The link itself was shown one time and cannot be shown again. It still works for the agent that has it. If your agent does not have it, make a new link and close this one.");
     } else {
       const word = linkWord(l3);
-      out.push(word === "Closed" ? `Closed before its end (${at2(l3.expires)}). Who closed it is not recorded.` : word === "Used up" ? `Used up: agents asked ${timesWord(l3.used)}, as often as it allowed.` : `Expired at ${at2(l3.expires)}. Agents asked ${timesWord(l3.used)} of ${l3.max_requests}.`);
+      out.push(word === "Closed" ? `Closed${l3.revoked_by ? ` by ${who(clean(l3.revoked_by))}` : ""}${l3.revoked_at ? `, ${at2(l3.revoked_at)}` : ""}, before its end (${at2(l3.expires)}).${l3.revoked_by ? "" : " Who closed it is not recorded."}` : word === "Used up" ? `Used up: agents asked ${timesWord(l3.used)}, as often as it allowed.` : `Expired at ${at2(l3.expires)}. Agents asked ${timesWord(l3.used)} of ${l3.max_requests}.`);
     }
     out.push(`Each access can last: ${l3.entitlements.map((n2) => `${clean(n2)} ${durOfMax(entOf(n2))}`).join("; ")}.`);
-    out.push(risk(linkMarks(l3), "No risk marks."));
+    out.push(risk(linkMarks(l3), "No special risk marked."));
     return out;
   }
   function endOf(r3, time = clock) {
     const key = pastKey(r3);
     return {
       p: enderOf(r3),
-      when: key === "revoked" || key === "revoking" ? r3.revoked_at ? time(r3.revoked_at) : "" : key === "expired" ? time(r3.expires) : key === "lapsed" ? time(r3.created + 3600) : ""
+      when: key === "revoked" || key === "revoking" ? r3.revoked_at ? time(r3.revoked_at) : "" : key === "expired" ? time(r3.expires) : key === "lapsed" ? time(r3.created + 3600) : r3.denied_at ? time(r3.denied_at) : ""
     };
   }
   function rowLabel(r3, kind2) {
@@ -2182,7 +2225,7 @@
     if (kind2 === "live") return `Live: ${what}, until ${clock(r3.expires)}, ${riskWords(r3.marks)}, ${r3.delivered ? "fetched by the agent" : "not fetched yet"}. Open`;
     if (kind2 === "past") {
       const { p: p3, when } = endOf(r3);
-      return `${pastWord(r3)}: ${what}, asked for ${durWords(r3.ttl_seconds)}${p3 ? `, by ${who(clean(p3))}` : ""}${when ? `, ${when}` : `, asked ${agoText(r3.created)}`}. Open`;
+      return `${pastWord(r3)}: ${what}, ${r3.expires ? "approved" : "asked"} for ${durWords(r3.ttl_seconds)}${p3 ? `, by ${who(clean(p3))}` : ""}${when ? `, ${when}` : `, asked ${agoText(r3.created)}`}. Open`;
     }
     const got = r3.approvals.length, need = Math.max(r3.quorum || 1, got);
     const l3 = linkOf(r3.link), rest = kind2 === "mine" ? restOf(r3) : [];
@@ -2201,6 +2244,10 @@
     const got = r3.approvals, need = Math.max(r3.quorum || 1, got.length), rest = restOf(r3);
     return Array.from({ length: need }, (_3, i3) => i3 < got.length ? { p: got[i3] } : { open: true, mine: kind2 === "ask" && i3 === got.length, can: rest });
   }
+  function ranText(r3) {
+    const ran = ranOf(r3);
+    return ran === null ? "no access" : `ran ${ran >= spanOf(r3) ? dur(spanOf(r3)) : ran < 60 ? "< 1 min" : shortDur(ran)}`;
+  }
   function reqDiagram(r3, kind2, compact, sel = 0) {
     const l3 = S2.links.find((x3) => x3.id === r3.link), u3 = ui(r3.id), past = kind2 === "past";
     const age = !compact && u3.slot ? ageOf(u3.slot.at, 600) : null;
@@ -2210,13 +2257,16 @@
       say: compact ? [] : reqSay(r3, kind2, sel),
       by: l3 ? l3.created_by : null,
       used: true,
-      fetched: !!r3.delivered,
+      fetched: !!r3.delivered && !past,
       access: kind2 === "live" ? "live" : past ? "cut" : "gate",
       slots: slotsOf(r3, kind2),
       fresh: age !== null && u3.slot ? { from: u3.slot.from, age } : null,
       cut: past ? pastKey(r3) : null,
       cutBy: past ? enderOf(r3) : null,
-      span: past ? dur(r3.expires ? spanOf(r3) : r3.ttl_seconds) : "",
+      span: past ? ranText(r3) : "",
+      // one or two words where the picture alone would be guessed: has the agent picked its access up; who else can approve
+      agentNote: compact ? "" : kind2 === "live" ? r3.delivered ? "has access" : "not picked up" : past && r3.expires ? r3.delivered ? "had access" : "never used" : "",
+      gateNote: compact || past || kind2 === "live" ? "" : r3.approvals.length + 1 < Math.max(r3.quorum || 1, r3.approvals.length) || kind2 === "mine" ? restOf(r3).length ? orList(restOf(r3)) : "" : "",
       target: { wide: isWide(r3), names: isWide(r3) ? [] : [r3.namespace], idle: past }
     };
   }
@@ -2238,7 +2288,7 @@
     const chev = /* @__PURE__ */ a3(Icon, { name: "chev", class: "row-chev" });
     const dg = /* @__PURE__ */ a3(DiagramEl, { m: reqDiagram(r3, kind2, true) });
     if (kind2 === "past") {
-      const { p: p3, when } = endOf(r3);
+      const { p: p3, when } = endOf(r3, plain ? at2 : clock);
       return /* @__PURE__ */ a3("a", { class: "row row-past", href: "#r=" + r3.id, "aria-label": rowLabel(r3, kind2), "data-k": "row", children: [
         /* @__PURE__ */ a3("span", { class: "row-what", children: [
           /* @__PURE__ */ a3(Stamp, { s: pastKey(r3), word: pastWord(r3), age: freshAge(u3, r3.status), pending: !!r3._opt }),
@@ -2247,9 +2297,13 @@
         ] }),
         /* @__PURE__ */ a3("span", { class: "row-ago", "data-x": "1", children: [
           p3 && /* @__PURE__ */ a3(Avatar, { p: p3 }),
-          when || /* @__PURE__ */ a3(Ago, { t: r3.created })
+          p3 && /* @__PURE__ */ a3("span", { class: "row-by", children: isMe(p3) ? "you" : clean(p3) }),
+          when || (plain ? at2(r3.created) : clock(r3.created))
         ] }),
-        /* @__PURE__ */ a3("span", { class: "row-dg", children: dg }),
+        /* @__PURE__ */ a3("span", { class: "row-dg", children: [
+          dg,
+          /* @__PURE__ */ a3("span", { class: "row-ago", children: ranText(r3) })
+        ] }),
         chev
       ] });
     }
@@ -2261,7 +2315,8 @@
       ] }),
       kind2 === "live" ? /* @__PURE__ */ a3("span", { class: "row-time", children: [
         /* @__PURE__ */ a3(Ring, { until: r3.expires, total: spanOf(r3) }),
-        /* @__PURE__ */ a3(Left, { until: r3.expires })
+        /* @__PURE__ */ a3(Left, { until: r3.expires }),
+        /* @__PURE__ */ a3("span", { class: "row-unit", children: "left" })
       ] }) : /* @__PURE__ */ a3("span", { class: "row-time", children: [
         /* @__PURE__ */ a3(Ring, {}),
         /* @__PURE__ */ a3("span", { "data-x": "1", children: dur(r3.ttl_seconds) })
@@ -2270,15 +2325,17 @@
         dg,
         kind2 !== "live" && /* @__PURE__ */ a3("span", { class: "row-ago", "data-x": "1", children: /* @__PURE__ */ a3(Ago, { t: r3.created }) })
       ] }),
-      chev
+      kind2 === "ask" ? /* @__PURE__ */ a3("span", { class: "row-go", children: [
+        "Decide",
+        /* @__PURE__ */ a3(Icon, { name: "chev" })
+      ] }) : chev
     ] });
   }
   function LinkRow({ l: l3 }) {
     const open = isOpen(l3), names = l3.entitlements.map(clean).join(", ");
     const name = /* @__PURE__ */ a3("span", { class: "row-name", id: open ? "lt-" + l3.id : void 0, children: [
       /* @__PURE__ */ a3(Icon, { name: "link" }),
-      "Link",
-      /* @__PURE__ */ a3(Sr, { children: ` for ${names}` })
+      /* @__PURE__ */ a3("span", { "data-x": "1", children: names })
     ] });
     const chev = /* @__PURE__ */ a3(Icon, { name: "chev", class: "row-chev" });
     if (!open) {
@@ -2286,11 +2343,17 @@
         /* @__PURE__ */ a3("span", { class: "row-what", children: [
           /* @__PURE__ */ a3(Stamp, { s: linkWord(l3) === "Closed" ? "closed" : "expired", word: linkWord(l3), pending: !!l3._opt }),
           " ",
-          name,
-          " ",
-          /* @__PURE__ */ a3(OfferSigns, { l: l3 })
+          name
         ] }),
-        /* @__PURE__ */ a3("span", { class: "row-ago", "data-x": "1", children: /* @__PURE__ */ a3(Ago, { t: l3.created }) }),
+        /* @__PURE__ */ a3("span", { class: "row-ago", "data-x": "1", children: [
+          l3.revoked_by && /* @__PURE__ */ a3(Avatar, { p: l3.revoked_by }),
+          l3.revoked_by && /* @__PURE__ */ a3("span", { class: "row-by", children: isMe(l3.revoked_by) ? "you" : clean(l3.revoked_by) }),
+          l3.revoked_at ? clock(l3.revoked_at) : /* @__PURE__ */ a3(Ago, { t: l3.created })
+        ] }),
+        /* @__PURE__ */ a3("span", { class: "row-dg", children: [
+          /* @__PURE__ */ a3(DiagramEl, { m: linkDiagram(l3, true) }),
+          /* @__PURE__ */ a3(Asks, { l: l3 })
+        ] }),
         chev
       ] });
     }
@@ -2298,21 +2361,22 @@
       /* @__PURE__ */ a3("span", { class: "row-what", children: [
         name,
         " ",
-        /* @__PURE__ */ a3(OfferSigns, { l: l3 }),
-        " ",
         /* @__PURE__ */ a3(Meter, { marks: linkMarks(l3) })
       ] }),
-      /* @__PURE__ */ a3("span", { class: "row-time closes", children: [
-        /* @__PURE__ */ a3(Icon, { name: "closes" }),
+      /* @__PURE__ */ a3("span", { class: "row-time", children: [
+        /* @__PURE__ */ a3("span", { class: "row-unit", children: "until" }),
         /* @__PURE__ */ a3("span", { "data-x": "1", children: clock(l3.expires) })
       ] }),
-      /* @__PURE__ */ a3("span", { class: "row-dg", children: /* @__PURE__ */ a3(DiagramEl, { m: linkDiagram(l3, true) }) }),
+      /* @__PURE__ */ a3("span", { class: "row-dg", children: [
+        /* @__PURE__ */ a3(DiagramEl, { m: linkDiagram(l3, true) }),
+        /* @__PURE__ */ a3(Asks, { l: l3 })
+      ] }),
       chev
     ] });
   }
   function ReqList({ id, items }) {
     const cur = shownId();
-    return /* @__PURE__ */ a3("div", { id, class: "stack stack-rows", children: items.map((r3) => /* @__PURE__ */ a3("article", { class: "slip" + (cur === r3.id ? " is-current" : ""), id: "r-" + r3.id, "aria-labelledby": "t-" + r3.id, "data-id": r3.id, "data-form": "row", children: /* @__PURE__ */ a3(ReqRow, { r: r3 }) }, r3.id)) });
+    return /* @__PURE__ */ a3("div", { id, class: "stack stack-rows", children: items.map((r3) => /* @__PURE__ */ a3("article", { class: "slip" + (cur === r3.id ? " is-current" : ""), id: "r-" + r3.id, "aria-labelledby": "t-" + r3.id, "data-id": r3.id, "data-form": "row", "data-level": kind(r3) === "past" ? void 0 : riskOf(r3.marks), children: /* @__PURE__ */ a3(ReqRow, { r: r3 }) }, r3.id)) });
   }
   function LinkList({ id, items }) {
     const cur = shownId();
@@ -2320,17 +2384,17 @@
   }
 
   // src/access.tsx
-  var DENY = { ask: "Deny", icon: "", q: "Deny this request? The agent gets no access.", keep: "Do not deny", yes: "Yes, deny" };
-  var DENY_MINE = { ask: "Deny request", icon: "x", q: "Deny it for everyone? Your approval is dropped and nobody can approve it any more.", keep: "Do not deny", yes: "Yes, deny" };
+  var DENY = { ask: "Deny", icon: "", q: "Deny this request? The agent gets no access.", keep: "Keep request", yes: "Yes, deny" };
+  var DENY_MINE = { ask: "Deny for all", icon: "", q: "Deny it for everyone? Your approval is dropped and nobody can approve it any more.", keep: "Keep request", yes: "Yes, deny" };
   var STOP = { ask: "Stop access", icon: "revoke", q: "Stop this access now? The agent loses it at once.", keep: "Keep access", yes: "Yes, stop now" };
   function closeLabels(id) {
     const n2 = waitingOn(id), waiting = n2 === 1 ? "1 waiting request" : `${n2} waiting requests`;
     return {
       ask: "Close link",
-      icon: "x",
+      icon: "revoke",
       keep: "Keep link",
       q: n2 ? `Close this link? No agent can ask through it any more, and ${waiting} ${n2 === 1 ? "is" : "are"} refused.` : "Close this link? No agent can ask through it any more.",
-      yes: n2 ? `Yes, close the link and refuse ${waiting}` : "Yes, close the link"
+      yes: n2 ? `Yes, close and refuse ${n2}` : "Yes, close link"
     };
   }
   var canShare = () => typeof navigator.share === "function" && window.matchMedia("(pointer: coarse)").matches;
@@ -2339,10 +2403,14 @@
     /* @__PURE__ */ a3("dd", { children })
   ] });
   var Word = ({ children }) => /* @__PURE__ */ a3("span", { class: "word", children });
-  var MoreBtn = ({ id, u: u3, isLink }) => /* @__PURE__ */ a3("div", { class: "tk-more", children: /* @__PURE__ */ a3(Btn, { class: "quiet more-btn", "aria-expanded": u3.more ? "true" : "false", "aria-controls": u3.more ? "m-" + id : void 0, onClick: () => toggleMore(id, isLink), "data-act": "more", "data-k": "more", children: [
-    "Details",
+  var MoreBtn = ({ id, u: u3, isLink }) => /* @__PURE__ */ a3("div", { class: "tk-more", children: /* @__PURE__ */ a3(Btn, { class: "quiet more-btn", "aria-expanded": moreOpen(u3) ? "true" : "false", "aria-controls": moreOpen(u3) ? "m-" + id : void 0, onClick: () => toggleMore(id, isLink), "data-act": "more", "data-k": "more", children: [
+    moreOpen(u3) ? "Hide details" : "All details",
     /* @__PURE__ */ a3(Icon, { name: "chev" })
   ] }) });
+  var MoreBtnOnly = ({ id, u: u3 }) => /* @__PURE__ */ a3(Btn, { class: "quiet more-btn", "aria-expanded": moreOpen(u3) ? "true" : "false", "aria-controls": moreOpen(u3) ? "m-" + id : void 0, onClick: () => toggleMore(id, false), "data-act": "more", "data-k": "more", children: [
+    moreOpen(u3) ? "Hide details" : "All details",
+    /* @__PURE__ */ a3(Icon, { name: "chev" })
+  ] });
   var Said = ({ u: u3 }) => /* @__PURE__ */ a3($, { children: u3.kept && /* @__PURE__ */ a3("p", { class: "said", role: "status", children: u3.kept }) });
   function Life({ r: r3, kind: kind2, sel }) {
     const step = (state, label, ...detail) => /* @__PURE__ */ a3("li", { class: "is-" + state, children: [
@@ -2375,7 +2443,7 @@
     }
     if (kind2 === "past") {
       const when = r3.revoked_at ? [", ", at2(r3.revoked_at)] : "";
-      out.push(r3.status === "denied" ? r3.denied_reason === "link_revoked" ? step("end", "Denied", "because its link was closed ", by(r3.denied_by), ". No access was given.") : step("end", "Denied", by(r3.denied_by), ". No access was given. The time is not recorded.") : r3.status === "revoked" ? step("end", "Stopped", by(r3.revoked_by), when, r3.expires ? `, before its end (${at2(r3.expires)}).` : ".") : r3.status === "revoking" ? step("end", "Stopping", by(r3.revoked_by), when, ". The agent is already cut off. Cleanup continues.") : r3.expires ? step("end", "Expired", at2(r3.expires), ": it ran its full time.") : step("end", "Lapsed", at2(r3.created + 3600), ": nobody decided within 1 hour. No access was given."));
+      out.push(r3.status === "denied" ? r3.denied_reason === "link_revoked" ? step("end", "Denied", "because its link was closed ", by(r3.denied_by), ". No access was given.") : step("end", "Denied", by(r3.denied_by), r3.denied_at ? [", ", at2(r3.denied_at)] : "", r3.denied_at ? ". No access was given." : ". No access was given. The time is not recorded.") : r3.status === "revoked" ? step("end", "Stopped", by(r3.revoked_by), when, r3.expires ? `, before its end (${at2(r3.expires)}).` : ".") : r3.status === "revoking" ? step("end", "Stopping", by(r3.revoked_by), when, ". The agent is already cut off. Cleanup continues.") : r3.expires ? step("end", "Expired", at2(r3.expires), ": it ran its full time.") : step("end", "Lapsed", at2(r3.created + 3600), ": nobody decided within 1 hour. No access was given."));
     }
     return /* @__PURE__ */ a3("ol", { class: "life", children: out });
   }
@@ -2392,7 +2460,7 @@
         ] }),
         /* @__PURE__ */ a3(Fact, { label: "Agent key", children: [
           /* @__PURE__ */ a3("span", { class: "mono", children: keyText(r3.key_fingerprint) }),
-          /* @__PURE__ */ a3("span", { class: "sub", children: "The same agent shows the same key. Compare it with what your agent printed." })
+          /* @__PURE__ */ a3("span", { class: "sub", children: mineLink(l3) ? "The same agent shows the same key. Compare it with what your agent printed." : `The same agent shows the same key. ${l3 ? clean(l3.created_by) : "The person who made the link"} can compare it with what their agent printed.` })
         ] }),
         r3.service_account && /* @__PURE__ */ a3(Fact, { label: "Runs as", children: [
           /* @__PURE__ */ a3(Word, { children: clean(r3.service_account) }),
@@ -2406,9 +2474,14 @@
           ". Offers ",
           /* @__PURE__ */ a3(Word, { children: l3.entitlements.map(clean).join(", ") }),
           `. ${l3.used} of ${l3.max_requests} requests used. `,
-          /* @__PURE__ */ a3("a", { href: "#l=" + l3.id, children: isOpen(linkVm(l3)) ? "Open the link" : "All requests through it" })
+          /* @__PURE__ */ a3("a", { class: "btn fact-go", href: "#l=" + l3.id, onClick: () => {
+            try {
+              history.replaceState(null, "", "#r=" + r3.id);
+            } catch {
+            }
+          }, children: "Link page" })
         ] }),
-        r3.status === "pending" && /* @__PURE__ */ a3(Fact, { label: "Lapses", children: [
+        r3.status === "pending" && /* @__PURE__ */ a3(Fact, { label: "Decide by", children: [
           at2(r3.created + 3600),
           /* @__PURE__ */ a3("span", { class: "sub", children: "A request that nobody decides ends after 1 hour." })
         ] }),
@@ -2435,31 +2508,34 @@
     const canEdit = kind2 === "ask" && !busy && presets(r3.ttl_seconds).length > 1;
     let time, extra = null;
     if (kind2 === "ask") {
-      const fig = [/* @__PURE__ */ a3(Ring, { frac: sel / r3.ttl_seconds }), sel < r3.ttl_seconds && [/* @__PURE__ */ a3("s", { class: "time-was", "data-x": "1", children: dur(r3.ttl_seconds) }), " "], /* @__PURE__ */ a3("span", { class: "time-fig", "data-x": "1", children: dur(sel) })];
-      time = /* @__PURE__ */ a3("div", { class: "tk-time", children: canEdit ? /* @__PURE__ */ a3(
-        "button",
-        {
-          type: "button",
-          class: "time-edit",
-          id: "g-" + id,
-          "aria-expanded": u3.edit ? "true" : "false",
-          "aria-controls": u3.edit ? "p-" + id : void 0,
-          "aria-disabled": u3.arm ? "true" : void 0,
-          "aria-label": `For ${durWords(sel)}${sel < r3.ttl_seconds ? `, shorter than the ${durWords(r3.ttl_seconds)} asked` : ", as asked"}. Change the time`,
-          onClick: () => {
-            if (!u3.arm) toggleEdit(id);
-          },
-          "data-act": "edit",
-          "data-k": "edit",
-          children: [
-            fig,
-            /* @__PURE__ */ a3(Icon, { name: "chev" })
-          ]
-        }
-      ) : /* @__PURE__ */ a3("span", { class: "time-line time-set", id: "g-" + id, children: [
-        /* @__PURE__ */ a3(Sr, { children: "for " }),
-        fig
-      ] }) });
+      const fig = [/* @__PURE__ */ a3(Ring, { frac: sel / r3.ttl_seconds }), /* @__PURE__ */ a3("span", { class: "time-fig", "data-x": "1", children: dur(sel) })];
+      time = /* @__PURE__ */ a3("div", { class: "tk-time", children: [
+        /* @__PURE__ */ a3("span", { class: "time-cap", "aria-hidden": "true", children: sel < r3.ttl_seconds ? ["Access for (asked: ", /* @__PURE__ */ a3("s", { class: "time-was", "data-x": "1", children: dur(r3.ttl_seconds) }), ")"] : "Access for" }),
+        canEdit ? /* @__PURE__ */ a3(
+          "button",
+          {
+            type: "button",
+            class: "time-edit",
+            id: "g-" + id,
+            "aria-expanded": u3.edit ? "true" : "false",
+            "aria-controls": u3.edit ? "p-" + id : void 0,
+            "aria-disabled": u3.arm ? "true" : void 0,
+            "aria-label": `For ${durWords(sel)}${sel < r3.ttl_seconds ? `, shorter than the ${durWords(r3.ttl_seconds)} asked` : ", as asked"}. Change the time`,
+            onClick: () => {
+              if (!u3.arm) toggleEdit(id);
+            },
+            "data-act": "edit",
+            "data-k": "edit",
+            children: [
+              fig,
+              /* @__PURE__ */ a3(Icon, { name: "chev" })
+            ]
+          }
+        ) : /* @__PURE__ */ a3("span", { class: "time-line time-set", id: "g-" + id, children: [
+          /* @__PURE__ */ a3(Sr, { children: "for " }),
+          fig
+        ] })
+      ] });
       if (u3.edit && canEdit && !u3.arm) {
         extra = /* @__PURE__ */ a3("fieldset", { class: "presets", id: "p-" + id, children: [
           /* @__PURE__ */ a3("legend", { class: "vh", children: "Approve for how long?" }),
@@ -2473,26 +2549,29 @@
         ] });
       }
     } else if (kind2 === "mine") {
-      time = /* @__PURE__ */ a3("div", { class: "tk-time", children: /* @__PURE__ */ a3("span", { class: "time-line", children: [
-        /* @__PURE__ */ a3(Sr, { children: "for " }),
-        /* @__PURE__ */ a3(Ring, {}),
-        /* @__PURE__ */ a3("span", { class: "time-fig", "data-x": "1", children: dur(r3.ttl_seconds) })
-      ] }) });
+      time = /* @__PURE__ */ a3("div", { class: "tk-time", children: [
+        /* @__PURE__ */ a3("span", { class: "time-cap", children: "Access for" }),
+        /* @__PURE__ */ a3("span", { class: "time-line", children: [
+          /* @__PURE__ */ a3(Ring, {}),
+          /* @__PURE__ */ a3("span", { class: "time-fig", "data-x": "1", children: dur(r3.ttl_seconds) })
+        ] })
+      ] });
     } else if (kind2 === "live") {
       const end = r3.expires;
       time = /* @__PURE__ */ a3("div", { class: "tk-time", children: [
+        /* @__PURE__ */ a3("span", { class: "time-cap", children: "Time left" }),
         /* @__PURE__ */ a3("span", { class: "time-line", children: [
           /* @__PURE__ */ a3(Ring, { until: end, total: spanOf(r3) }),
           /* @__PURE__ */ a3(Left, { class: "time-fig", until: end })
         ] }),
-        /* @__PURE__ */ a3("span", { class: "time-cap closes", children: [
-          /* @__PURE__ */ a3(Sr, { children: "left, until " }),
-          /* @__PURE__ */ a3(Icon, { name: "closes" }),
-          /* @__PURE__ */ a3("span", { "data-x": "1", children: clock(end) })
+        /* @__PURE__ */ a3("span", { class: "time-cap", children: [
+          "ends ",
+          /* @__PURE__ */ a3("span", { "data-x": "1", children: clock(end) }),
+          askedMore(r3) > 0 && [" · asked ", /* @__PURE__ */ a3("s", { class: "time-was", "data-x": "1", children: dur(askedMore(r3)) })]
         ] })
       ] });
     } else time = /* @__PURE__ */ a3(End, { r: r3, u: u3 });
-    const back = u3.result ? /* @__PURE__ */ a3(Btn, { class: "primary", onClick: done, "data-act": "done", "data-k": "done", children: "Done" }, "done") : null;
+    const back = u3.result ? /* @__PURE__ */ a3(Btn, { class: kind2 === "past" ? "primary" : "", onClick: done, "data-act": "done", "data-k": "done", children: "Back to Home" }, "done") : null;
     const need = (r3.quorum || 1) - r3.approvals.length;
     const two = (what, labels) => ({
       q: /* @__PURE__ */ a3(ConfirmBox, { u: u3, what, labels, onKeep: () => keep(id, false), onYes: () => settle(id, what) }),
@@ -2505,9 +2584,16 @@
       bar = /* @__PURE__ */ a3($, { children: [
         deny.q,
         /* @__PURE__ */ a3("p", { class: "vh", id: "n-" + id, children: starts }),
-        /* @__PURE__ */ a3("div", { class: "tk-go", children: [
+        !u3.arm && !busy && (need > 1 || level === "high") && /* @__PURE__ */ a3("p", { class: "bar-hint", children: [
+          level === "high" && /* @__PURE__ */ a3("b", { children: "High risk" }),
+          (r3.quorum || 1) > 1 && /* @__PURE__ */ a3("span", { children: `${level === "high" ? " · " : ""}approval ${r3.approvals.length + 1} of ${r3.quorum}${need > 1 ? ": no access yet" : ""}` })
+        ] }),
+        /* @__PURE__ */ a3("div", { class: "tk-go", hidden: !!u3.arm, children: [
           busy ? /* @__PURE__ */ a3(Btn, { off: busy === "send" || busy === "cancelling", onClick: () => cancelApprove(id), "data-act": "cancel", "data-k": "arm", children: "Cancel" }, "arm") : deny.btn,
-          /* @__PURE__ */ a3(Btn, { class: "primary approve", "aria-describedby": `t-r w-${id} g-${id} n-${id}`, busy: !!busy, off: !!busy || !!u3.arm, onClick: () => approve(id), "data-act": "approve", "data-k": "approve", "data-level": level, children: busy ? busy === "prepare" ? "Preparing" : busy === "passkey" ? "Waiting for your passkey" : busy === "cancelling" ? "Cancelling" : "Creating access" : [/* @__PURE__ */ a3(Icon, { name: "check" }), "Approve"] }, "approve")
+          /* @__PURE__ */ a3(Btn, { class: "primary approve", "aria-describedby": `t-r w-${id} g-${id} n-${id}`, busy: !!busy, off: !!busy || !!u3.arm, onClick: () => approve(id), "data-act": "approve", "data-k": "approve", "data-level": level, children: busy ? busy === "prepare" ? "Preparing" : busy === "passkey" ? "Waiting for your passkey" : busy === "cancelling" ? "Cancelling" : "Creating access" : [/* @__PURE__ */ a3(Icon, { name: "check" }), /* @__PURE__ */ a3("span", { children: [
+            "Approve ",
+            /* @__PURE__ */ a3("span", { class: "approve-for", "data-x": "1", children: dur(sel) })
+          ] })] }, "approve")
         ] })
       ] });
     } else if (kind2 === "mine") {
@@ -2515,30 +2601,36 @@
       bar = /* @__PURE__ */ a3($, { children: [
         deny.q,
         /* @__PURE__ */ a3("p", { class: "vh", role: "status", children: "You approved. No access yet." }),
-        /* @__PURE__ */ a3("div", { class: "tk-go", children: [
+        /* @__PURE__ */ a3("div", { class: "tk-go", hidden: !!u3.arm, children: [
           deny.btn,
           back
         ] })
       ] });
     } else if (kind2 === "live") {
-      const stop = two("revoke", STOP);
+      const also = l3 && mineLink(l3) && isOpen(linkVm(l3)) && !waitingOn(l3.id) ? l3.id : "";
+      const labels = also ? { ...STOP, q: "Stop this access now? The agent loses it at once. Your link is closed too, so that the agent cannot ask again.", yes: "Yes, stop and close link" } : STOP;
+      const stop = { q: /* @__PURE__ */ a3(ConfirmBox, { u: u3, what: "revoke", labels, onKeep: () => keep(id, false), onYes: () => settle(id, "revoke", also) }), btn: /* @__PURE__ */ a3(ArmBtn, { u: u3, what: "revoke", labels, onArm: () => arm(id, false, "revoke") }) };
       bar = /* @__PURE__ */ a3($, { children: [
         stop.q,
-        /* @__PURE__ */ a3("div", { class: "tk-go", children: [
+        /* @__PURE__ */ a3("div", { class: "tk-go", hidden: !!u3.arm, children: [
           stop.btn,
           back
         ] })
       ] });
     } else if (back) bar = back;
-    else if (l3 && mineLink(l3)) bar = /* @__PURE__ */ a3(Btn, { class: "primary", onClick: () => again2(l3.id), "data-act": "again", "data-k": "again", children: [
+    else if (l3 && mineLink(l3)) bar = /* @__PURE__ */ a3("div", { class: "tk-go", children: /* @__PURE__ */ a3(Btn, { onClick: () => again2(l3.id), "data-act": "again", "data-k": "again", children: [
       /* @__PURE__ */ a3(Icon, { name: "link" }),
       "New link"
-    ] });
+    ] }) });
     return /* @__PURE__ */ a3($, { children: [
       /* @__PURE__ */ a3("div", { class: "tk-slim", "aria-hidden": "true", children: /* @__PURE__ */ a3("div", { "data-level": level, children: [
         /* @__PURE__ */ a3("b", { children: clean(r3.entitlement) }),
         /* @__PURE__ */ a3(Meter, { marks: r3.marks }),
-        (kind2 === "ask" || kind2 === "mine") && /* @__PURE__ */ a3("span", { class: "slim-t", children: dur(kind2 === "ask" ? sel : r3.ttl_seconds) })
+        (kind2 === "ask" || kind2 === "mine") && /* @__PURE__ */ a3("span", { class: "slim-t", children: dur(kind2 === "ask" ? sel : r3.ttl_seconds) }),
+        kind2 === "live" && /* @__PURE__ */ a3("span", { class: "slim-t", children: [
+          /* @__PURE__ */ a3(Left, { until: r3.expires }),
+          " left"
+        ] })
       ] }) }),
       /* @__PURE__ */ a3("div", { class: "tk-top", "data-level": level, children: [
         /* @__PURE__ */ a3("div", { class: "tk-head", children: [
@@ -2546,6 +2638,7 @@
             /* @__PURE__ */ a3("h2", { class: "tk-what" + nb(r3.entitlement), id: "t-r", "data-x": "1", children: clean(r3.entitlement) }),
             " ",
             r3.description ? /* @__PURE__ */ a3("p", { class: "tk-desc", id: "d-" + id, "data-x": "1", children: clean(r3.description) }) : /* @__PURE__ */ a3("p", { class: "tk-desc", id: "d-" + id, children: "Not in the catalogue any more" }),
+            r3.permissions && /* @__PURE__ */ a3("p", { class: "tk-allows", "data-x": "1", children: clean(r3.permissions) }),
             /* @__PURE__ */ a3("span", { class: "vh", id: "w-" + id, children: [
               whereText(r3),
               ". "
@@ -2567,24 +2660,48 @@
       (kind2 === "ask" || kind2 === "mine") && /* @__PURE__ */ a3("div", { class: "bubble", children: [
         /* @__PURE__ */ a3(Sr, { children: "The agent says (not checked by vibegrant): " }),
         /* @__PURE__ */ a3("blockquote", { class: "is-clamped", "data-x": "1", children: clean(r3.reason) }),
-        /* @__PURE__ */ a3("span", { class: "unsure", "aria-hidden": "true", children: "not checked" })
+        /* @__PURE__ */ a3("span", { class: "unsure", "aria-hidden": "true", children: "agent says · not checked" })
       ] }),
-      /* @__PURE__ */ a3(MoreBtn, { id, u: u3, isLink: false }),
-      u3.more && /* @__PURE__ */ a3(Details, { r: r3, u: u3, kind: kind2, sel }),
+      kind2 !== "ask" && l3 && mineLink(l3) && isOpen(linkVm(l3)) && /* @__PURE__ */ a3("div", { class: "link-still", children: [
+        /* @__PURE__ */ a3("span", { class: "link-still-t", children: [
+          /* @__PURE__ */ a3(Icon, { name: "link" }),
+          /* @__PURE__ */ a3("b", { children: "open" }),
+          /* @__PURE__ */ a3(Asks, { l: linkVm(l3) }),
+          /* @__PURE__ */ a3("span", { class: "row-unit", children: "until" }),
+          /* @__PURE__ */ a3("b", { "data-x": "1", children: clock(l3.expires) })
+        ] }),
+        /* @__PURE__ */ a3("span", { class: "link-still-go", children: [
+          /* @__PURE__ */ a3("a", { class: "btn", href: "#l=" + l3.id, "data-k": "link", "aria-label": "Open the page of the link", onClick: () => {
+            try {
+              history.replaceState(null, "", "#r=" + id);
+            } catch {
+            }
+          }, children: "Link page" }),
+          /* @__PURE__ */ a3(Btn, { class: "danger", off: lui(l3.id).arm === "close", "aria-expanded": lui(l3.id).arm === "close" ? "true" : "false", busy: !!lui(l3.id).busy, onClick: () => arm(l3.id, true, "close"), "data-act": "close-here", "data-k": "close-here", children: [
+            /* @__PURE__ */ a3(Icon, { name: "revoke" }),
+            "Close link"
+          ] })
+        ] }),
+        /* @__PURE__ */ a3(ConfirmBox, { u: lui(l3.id), what: "close", labels: closeLabels(l3.id), onKeep: () => keep(l3.id, true), onYes: () => closeLink(l3.id) })
+      ] }),
+      /* @__PURE__ */ a3("div", { class: "tk-more tk-more2", children: [
+        /* @__PURE__ */ a3(MoreBtnOnly, { id, u: u3 }),
+        /* @__PURE__ */ a3(Btn, { class: "quiet signs-btn", "aria-haspopup": "dialog", "aria-label": "What the signs mean", onClick: () => openLegend(false), "data-k": "signs", children: [
+          /* @__PURE__ */ a3(Icon, { name: "eye" }),
+          "Signs"
+        ] })
+      ] }),
+      moreOpen(u3) && /* @__PURE__ */ a3(Details, { r: r3, u: u3, kind: kind2, sel }),
       /* @__PURE__ */ a3(FailLine, { note: u3.note }),
       kind2 === "ask" && u3.note && u3.note.where !== "minor" && /* @__PURE__ */ a3(NoteBox, { class: "note said", role: "alert", note: u3.note }),
       /* @__PURE__ */ a3(Said, { u: u3 }),
       bar && /* @__PURE__ */ a3(Bar, { children: bar })
     ] });
   }
-  function Offers({ l: l3, open }) {
-    const left = Math.max(0, l3.max_requests - l3.used), n2 = (k2) => k2 === 1 ? "1 ask" : `${k2} asks`;
+  function Offers({ l: l3 }) {
     const kinds = l3.entitlements.slice().sort((a4, b) => kindRank(entOf(a4)) - kindRank(entOf(b)) || String(a4).localeCompare(String(b)));
     return /* @__PURE__ */ a3("div", { class: "offers", children: [
-      /* @__PURE__ */ a3("p", { class: "asks-left", children: [
-        /* @__PURE__ */ a3("span", { class: "asks-signs", "aria-hidden": "true", children: l3.max_requests <= 8 ? Array.from({ length: l3.max_requests }, (_3, i3) => /* @__PURE__ */ a3("span", { class: i3 < l3.used ? "is-used" : void 0, children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })) : [/* @__PURE__ */ a3("b", { "data-x": "1", children: String(left) }), /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })] }),
-        /* @__PURE__ */ a3(Sr, { children: open ? `${n2(left)} left of ${l3.max_requests}. The agent can ask for:` : `${n2(l3.used)} came. The link offered:` })
-      ] }),
+      /* @__PURE__ */ a3("p", { class: "asks-left", children: /* @__PURE__ */ a3(Asks, { l: l3 }) }),
       /* @__PURE__ */ a3("ul", { class: "offer-list", children: kinds.map((name) => {
         const e3 = entOf(name);
         return /* @__PURE__ */ a3("li", { class: "offer", children: e3 ? /* @__PURE__ */ a3(EntBlock, { e: e3 }) : /* @__PURE__ */ a3("span", { class: "ent-name", "data-x": "1", children: clean(name) }) });
@@ -2604,42 +2721,54 @@
       /* @__PURE__ */ a3("div", { class: "tk-top", children: /* @__PURE__ */ a3("div", { class: "tk-head", children: [
         /* @__PURE__ */ a3("div", { class: "tk-id", children: /* @__PURE__ */ a3("h2", { class: "tk-what tk-link", id: "t-r", children: [
           /* @__PURE__ */ a3(Icon, { name: "link" }),
-          "Link",
+          own ? "Your link" : `${clean(l3.created_by)}’s link`,
           /* @__PURE__ */ a3(Sr, { children: ` for ${l3.entitlements.map(clean).join(", ")}` })
         ] }) }),
-        open ? /* @__PURE__ */ a3("div", { class: "tk-time", children: /* @__PURE__ */ a3("span", { class: "time-line closes", children: [
-          /* @__PURE__ */ a3(Icon, { name: "closes" }),
-          /* @__PURE__ */ a3(Sr, { children: "closes " }),
-          /* @__PURE__ */ a3("span", { class: "time-fig time-fig-s", "data-x": "1", children: clock(l3.expires) })
-        ] }) }) : /* @__PURE__ */ a3("div", { class: "tk-time end result", role: "status", tabIndex: -1, "data-k": "result", children: [
+        open ? /* @__PURE__ */ a3("div", { class: "tk-time", children: [
+          /* @__PURE__ */ a3("span", { class: "time-cap", children: "agents can ask until" }),
+          /* @__PURE__ */ a3("span", { class: "time-line", children: /* @__PURE__ */ a3("span", { class: "time-fig time-fig-s", "data-x": "1", children: clock(l3.expires) }) })
+        ] }) : /* @__PURE__ */ a3("div", { class: "tk-time end result", role: "status", tabIndex: -1, "data-k": "result", children: [
           /* @__PURE__ */ a3(EndWord, { s: key, word, age: freshAge(u3, "closed") }),
           " ",
-          key === "expired" && /* @__PURE__ */ a3("p", { class: "end-by", "aria-hidden": "true", children: /* @__PURE__ */ a3("span", { "data-x": "1", children: at2(l3.expires) }) })
+          key === "expired" && /* @__PURE__ */ a3("p", { class: "end-by", "aria-hidden": "true", children: /* @__PURE__ */ a3("span", { "data-x": "1", children: at2(l3.expires) }) }),
+          key === "closed" && (l3.revoked_by || l3.revoked_at) && /* @__PURE__ */ a3("p", { class: "end-by", children: [
+            l3.revoked_by && /* @__PURE__ */ a3("span", { "data-x": "1", children: [
+              "by ",
+              who(clean(l3.revoked_by))
+            ] }),
+            " ",
+            l3.revoked_at && /* @__PURE__ */ a3("span", { "data-x": "1", children: at2(l3.revoked_at) })
+          ] })
         ] })
       ] }) }),
       /* @__PURE__ */ a3(DiagramEl, { m: linkDiagram(l3, false) }),
       open && /* @__PURE__ */ a3("p", { class: "vh wait-line", role: "status", children: l3.used ? "Waiting for the next agent to use this link." : "Waiting for an agent to use this link." }),
       open && url && /* @__PURE__ */ a3("div", { class: "linkbox", children: [
-        /* @__PURE__ */ a3("p", { class: "once", children: [
-          /* @__PURE__ */ a3(Icon, { name: "eye-off" }),
-          "Shown once"
-        ] }),
-        /* @__PURE__ */ a3("textarea", { id: "link-url", class: "mono link-url", readOnly: true, rows: 3, spellcheck: false, "aria-label": "The link. Shown only here, this one time: copy it and give it to your agent", value: url, "data-k": "url", "data-x": "1" }),
-        /* @__PURE__ */ a3("p", { class: "hand-steps", "aria-hidden": "true", children: [
-          /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "link" }) }),
-          /* @__PURE__ */ a3(Icon, { name: "arrow" }),
-          /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "clipboard" }) }),
-          /* @__PURE__ */ a3(Icon, { name: "arrow" }),
-          /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "robot" }) })
+        /* @__PURE__ */ a3("textarea", { id: "link-url", class: "mono link-url", readOnly: true, rows: 2, spellcheck: false, "aria-label": "The link. Shown only until you close or reload vibegrant: copy it and give it to your agent", value: url, "data-k": "url", "data-x": "1" }),
+        l3.used === 0 && /* @__PURE__ */ a3("ol", { class: "hand-steps", "aria-label": "What to do: copy the link, paste it to your agent, then decide here when the agent asks", children: [
+          /* @__PURE__ */ a3("li", { class: u3.copied || lui(id).note?.where === "copy" ? "is-done" : void 0, children: [
+            /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "copy" }) }),
+            /* @__PURE__ */ a3("b", { children: "Copy" })
+          ] }),
+          /* @__PURE__ */ a3("li", { "aria-hidden": "true", class: "hand-arrow", children: /* @__PURE__ */ a3(Icon, { name: "arrow" }) }),
+          /* @__PURE__ */ a3("li", { children: [
+            /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "robot" }) }),
+            /* @__PURE__ */ a3("b", { children: "Paste to agent" })
+          ] }),
+          /* @__PURE__ */ a3("li", { "aria-hidden": "true", class: "hand-arrow", children: /* @__PURE__ */ a3(Icon, { name: "arrow" }) }),
+          /* @__PURE__ */ a3("li", { children: [
+            /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "check" }) }),
+            /* @__PURE__ */ a3("b", { children: "Decide here" })
+          ] })
         ] })
       ] }),
       open && !url && own && /* @__PURE__ */ a3("p", { class: "once once-gone", children: [
         /* @__PURE__ */ a3(Icon, { name: "eye-off" }),
-        "Not shown again"
+        "Link text not shown again"
       ] }),
-      /* @__PURE__ */ a3(Offers, { l: l3, open }),
+      /* @__PURE__ */ a3(Offers, { l: l3 }),
       /* @__PURE__ */ a3(MoreBtn, { id, u: u3, isLink: true }),
-      u3.more && /* @__PURE__ */ a3("div", { class: "more", id: "m-" + id, children: /* @__PURE__ */ a3(Words, { say: linkSay(l3) }) }),
+      moreOpen(u3) && /* @__PURE__ */ a3("div", { class: "more", id: "m-" + id, children: /* @__PURE__ */ a3(Words, { say: linkSay(l3) }) }),
       a4.reqs.length > 0 && /* @__PURE__ */ a3("div", { class: "thru", children: [
         /* @__PURE__ */ a3("h3", { class: "sec-h", children: "Requests" }),
         /* @__PURE__ */ a3("div", { class: "stack stack-rows", children: a4.reqs.map((r3) => /* @__PURE__ */ a3("div", { class: "slip", "data-form": "row", children: /* @__PURE__ */ a3(ReqRow, { r: r3, plain: true }) }, r3.id)) })
@@ -2649,7 +2778,7 @@
       /* @__PURE__ */ a3(Said, { u: u3 }),
       open ? /* @__PURE__ */ a3(Bar, { children: [
         /* @__PURE__ */ a3(ConfirmBox, { u: u3, what: "close", labels, onKeep: () => keep(id, true), onYes: () => closeLink(id) }),
-        /* @__PURE__ */ a3("div", { class: "tk-go", children: [
+        /* @__PURE__ */ a3("div", { class: "tk-go", hidden: !!u3.arm, children: [
           /* @__PURE__ */ a3(ArmBtn, { u: u3, what: "close", labels, onArm: () => arm(id, true, "close") }),
           url && /* @__PURE__ */ a3(Btn, { class: (share ? "" : "primary") + (u3.copied ? " is-done" : ""), off: !!u3.arm, onClick: () => copyLink(id), "data-act": "copy", "data-k": "copy", children: [
             u3.copied ? /* @__PURE__ */ a3(FreshIcon, { name: "check", age: freshAge(u3, "copied") }) : /* @__PURE__ */ a3(Icon, { name: "copy" }),
@@ -2658,7 +2787,7 @@
           url && share && /* @__PURE__ */ a3(Btn, { class: "primary", off: !!u3.arm, onClick: () => shareLink(id), "data-act": "share", "data-k": "share", children: "Share link" }, "share"),
           own && !url && newLink("", false)
         ] })
-      ] }) : own && /* @__PURE__ */ a3(Bar, { children: newLink("primary", true) })
+      ] }) : own && /* @__PURE__ */ a3(Bar, { children: /* @__PURE__ */ a3("div", { class: "tk-go", children: newLink("", true) }) })
     ] });
   }
   function useHeadOut(key) {
@@ -2676,6 +2805,7 @@
       box.current = n2;
     }, out];
   }
+  var KICK = { ask: "Decide", mine: "Waiting for others", live: "Live", past: "Ended", ready: "Link", ended: "Link, ended" };
   function AccessView({ x: x3 }) {
     const [box, headOut] = useHeadOut(x3 ? x3.key + x3.stage : null);
     useFocusKept("req", S2.moved ? "#h-request" : null);
@@ -2689,7 +2819,7 @@
         ] }),
         /* @__PURE__ */ a3("a", { class: "asks", id: "req-asks", href: "#now", hidden: !others, children: others === 1 ? "1 request needs you" : `${others} requests need you` })
       ] }),
-      /* @__PURE__ */ a3("h1", { class: "vh", id: "h-request", tabIndex: -1, children: x3 ? stageTitle(x3) : "Access" }),
+      /* @__PURE__ */ a3("h1", { class: "vtitle vkick", id: "h-request", tabIndex: -1, children: x3 ? [KICK[x3.stage], /* @__PURE__ */ a3(Sr, { children: ": " + stageTitle(x3) })] : "Access" }),
       /* @__PURE__ */ a3("article", { id: "req", class: "ticket", ref: box, hidden: gone, "data-id": x3 ? x3.r ? x3.r.id : x3.l.id : void 0, "aria-labelledby": x3 ? "t-r" : void 0, "data-headout": headOut ? "true" : void 0, children: x3 && (x3.r ? /* @__PURE__ */ a3(RequestCard, { r: x3.r, kind: x3.stage, l: x3.l }, x3.r.id) : /* @__PURE__ */ a3(LinkCard, { a: x3.a }, x3.l.id)) }),
       /* @__PURE__ */ a3("div", { id: "req-none", class: "empty", hidden: !gone, children: [
         /* @__PURE__ */ a3("p", { class: "empty-line", id: "req-none-line", children: S2.access ? "This link is not in your list. Links are removed 7 days after they end." : "This request is not in your list. It was removed after 7 days, or it is for a kind of access that you cannot approve." }),
@@ -2746,49 +2876,64 @@
       return this.props.children;
     }
   };
-  function Scope({ id, which }) {
-    const kinds = me().entitlements.map((e3) => clean(e3.name)), open = S2.scopeOpen === which;
+  function Scope({ id }) {
+    const kinds = me().entitlements.map((e3) => clean(e3.name));
     return /* @__PURE__ */ a3("p", { class: "scope-line", id, hidden: !S2.loaded, children: [
-      /* @__PURE__ */ a3(
-        Btn,
-        {
-          class: "quiet scope-btn",
-          "aria-expanded": open ? "true" : "false",
-          "aria-label": `These lists show ${kinds.length === 1 ? "1 kind" : `${kinds.length} kinds`} of access. Which ones`,
-          onClick: () => {
-            S2.scopeOpen = open ? null : which;
-            emit();
-          },
-          children: [
-            /* @__PURE__ */ a3(Icon, { name: "filter" }),
-            /* @__PURE__ */ a3("span", { "data-x": "1", children: kinds.join(", ") })
-          ]
-        }
-      ),
-      open && /* @__PURE__ */ a3("span", { class: "scope-say", role: "status", children: kinds.length ? `Only what you can approve: ${kinds.join(", ")}. Other access is not shown to you.` : "You cannot approve any kind of access, so nothing is shown to you." })
+      /* @__PURE__ */ a3(Icon, { name: "filter" }),
+      kinds.length ? /* @__PURE__ */ a3("span", { children: [
+        "you approve: ",
+        /* @__PURE__ */ a3("span", { "data-x": "1", children: kinds.join(", ") })
+      ] }) : "You may not approve any kind of access.",
+      /* @__PURE__ */ a3(Sr, { children: " Requests for other kinds of access are not shown to you." })
     ] });
   }
   var onIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
   var standalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
   var DONE = { install: "On your Home Screen", push: "Notifications are on for this device", first: "First access given" };
   var SKIP = { install: "Home Screen: skipped", push: "Notifications: skipped", first: "First access: skipped" };
+  var pushOff = () => S2.push.state === "off" || S2.push.state === "unknown";
+  function inUse() {
+    const L2 = S2.lists;
+    return L2.need.length + L2.mine.length + L2.live.length + L2.ready.length > 0;
+  }
+  var notifyOnTop = () => S2.loaded && pushOff() && !(onIOS() && !standalone()) && !stepsState().push && inUse();
+  function Notify() {
+    const p3 = S2.push;
+    if (!notifyOnTop()) return null;
+    return /* @__PURE__ */ a3("section", { id: "notify", class: "notify", "aria-labelledby": "notify-h", children: [
+      /* @__PURE__ */ a3(Icon, { name: "bell" }),
+      /* @__PURE__ */ a3("div", { class: "notify-t", children: [
+        /* @__PURE__ */ a3("h2", { id: "notify-h", children: "Notifications off" }),
+        p3.note && p3.note.kind === "err" && /* @__PURE__ */ a3("p", { class: "fail-line", role: "alert", children: `${p3.note.lead} ${p3.note.text}` })
+      ] }),
+      /* @__PURE__ */ a3("div", { class: "notify-go", children: [
+        /* @__PURE__ */ a3(Btn, { class: "primary", busy: p3.busy, onClick: togglePush, "aria-describedby": "notify-what", "data-k": "notify-on", children: "Turn on" }),
+        /* @__PURE__ */ a3(Btn, { class: "quiet", "aria-label": "Not now", onClick: () => {
+          saveSteps({ ...stepsState(), push: "skipped" });
+          emit();
+        }, "data-k": "notify-skip", children: /* @__PURE__ */ a3(Icon, { name: "x" }) }),
+        /* @__PURE__ */ a3(Sr, { children: /* @__PURE__ */ a3("span", { id: "notify-what", children: "Without notifications you see a request only while vibegrant is open." }) })
+      ] })
+    ] });
+  }
   function Steps() {
     const st = stepsState(), p3 = S2.push;
     const hide = !S2.loaded || !!st.done || p3.state === "checking";
     const needInstall = onIOS() && !standalone();
     const items = [];
     if (onIOS()) items.push({ k: "install", done: !needInstall, title: "Add vibegrant to your Home Screen", text: "In Safari press Share, then “Add to Home Screen”. Open vibegrant from there: on an iPhone or iPad notifications work only that way." });
-    items.push({
+    if (!notifyOnTop()) items.push({
       k: "push",
       done: p3.state === "on",
       title: "Turn on notifications",
-      text: needInstall ? "Possible after the step above." : p3.state === "blocked" ? PUSH_TEXT.blocked : p3.state === "unsupported" ? "Not possible in this browser. Keep vibegrant open to see when an agent asks." : "So this device tells you when an agent asks. Without them you see a request only while vibegrant is open.",
+      text: needInstall ? "Possible after the step above." : p3.state === "blocked" ? PUSH_TEXT.blocked : p3.state === "unsupported" ? "Not possible in this browser. Keep vibegrant open to see when an agent asks." : "",
       go: !needInstall && (p3.state === "off" || p3.state === "unknown") ? "Turn on" : null,
+      act: togglePush,
       note: p3.note && p3.note.kind === "err" ? `${p3.note.lead} ${p3.note.text}` : ""
     });
-    items.push({ k: "first", done: !!st.made || S2.links.some(mineLink), title: "Give your agent access for the first time", text: "Press “Give access” below when your agent needs the cluster." });
+    items.push({ k: "first", done: !!st.made || S2.links.some(mineLink), title: "Make a link for your agent (button below)", text: "" });
     const open = hide ? [] : items.filter((i3) => !i3.done && !st[i3.k]);
-    const ready = !hide && !open.length && S2.stepsSeen;
+    const ready = !hide && !open.length && S2.stepsSeen && !notifyOnTop();
     useFocusKept("steps", "#h-now");
     d2(() => {
       if (hide) return;
@@ -2800,7 +2945,8 @@
       /* @__PURE__ */ a3(Icon, { name: i3.done ? "check" : "x" }),
       /* @__PURE__ */ a3("span", { class: "steps-t", children: i3.done ? DONE[i3.k] : SKIP[i3.k] })
     ] });
-    const folded = S2.lists.need.length > 0 && !S2.stepsOpen, total = items.length + 1;
+    const folded = false, total = items.length + (st.fresh ? 1 : 0);
+    const doneCount = total - open.length;
     return /* @__PURE__ */ a3("section", { id: "steps", class: "steps", "aria-labelledby": "steps-h", hidden: hide || !open.length && !ready, children: [
       ready && /* @__PURE__ */ a3($, { children: [
         /* @__PURE__ */ a3("h2", { class: "sec-h", id: "steps-h", children: "You are ready" }),
@@ -2815,7 +2961,7 @@
       open.length > 0 && /* @__PURE__ */ a3($, { children: [
         /* @__PURE__ */ a3("h2", { class: "sec-h", id: "steps-h", children: [
           "Get ready",
-          /* @__PURE__ */ a3("span", { class: "sec-n", children: `${total - open.length} of ${total} done` })
+          /* @__PURE__ */ a3("span", { class: "sec-n", children: `${doneCount} of ${total} done` })
         ] }),
         folded ? /* @__PURE__ */ a3("div", { class: "steps-go", children: /* @__PURE__ */ a3(Btn, { "aria-expanded": "false", onClick: () => {
           S2.stepsOpen = true;
@@ -2825,15 +2971,16 @@
             /* @__PURE__ */ a3(Icon, { name: "check" }),
             /* @__PURE__ */ a3("span", { class: "steps-t", children: "Passkey created" })
           ] }),
-          items.map((i3) => i3.done || st[i3.k] ? i3.done || st.fresh ? doneLine(i3) : null : /* @__PURE__ */ a3("li", { children: [
-            /* @__PURE__ */ a3("span", { class: "steps-mark", "aria-hidden": "true" }),
+          items.filter((i3) => i3.done || st[i3.k]).map((i3) => i3.done || st.fresh ? doneLine(i3) : null),
+          items.filter((i3) => !(i3.done || st[i3.k])).map((i3) => /* @__PURE__ */ a3("li", { children: [
+            /* @__PURE__ */ a3("span", { class: "steps-mark", "aria-hidden": "true", children: String(doneCount + 1 + open.indexOf(i3)) }),
             /* @__PURE__ */ a3("span", { class: "steps-t", children: [
               /* @__PURE__ */ a3("b", { children: i3.title }),
-              /* @__PURE__ */ a3("span", { class: "sub", children: i3.text }),
+              i3.text && /* @__PURE__ */ a3("span", { class: "sub", children: i3.text }),
               i3.note && /* @__PURE__ */ a3("span", { class: "fail-line", role: "alert", children: i3.note })
             ] }),
             /* @__PURE__ */ a3("span", { class: "steps-go", children: [
-              i3.go && /* @__PURE__ */ a3(Btn, { busy: p3.busy, onClick: togglePush, "data-k": "go-" + i3.k, children: i3.go }),
+              i3.go && /* @__PURE__ */ a3(Btn, { class: "primary", busy: i3.k === "push" ? p3.busy : S2.making?.from === "home", onClick: i3.act, "data-k": "go-" + i3.k, children: i3.go }),
               /* @__PURE__ */ a3(Btn, { class: "quiet", "aria-label": `Skip: ${i3.title}`, onClick: () => {
                 saveSteps({ ...stepsState(), [i3.k]: "skipped" });
                 emit();
@@ -2854,26 +3001,48 @@
     };
   }
   function Home({ side }) {
-    const L2 = S2.lists, making = useMaking("home");
+    const L2 = S2.lists, making = useMaking("home"), d3 = defaultSetup();
     const part = (id, h3, title, list, any) => /* @__PURE__ */ a3("section", { id, "aria-labelledby": h3, hidden: !any, children: [
       /* @__PURE__ */ a3("h2", { class: "sec-h", id: h3, children: title }),
       list
     ] });
     return /* @__PURE__ */ a3($, { children: [
-      /* @__PURE__ */ a3("h1", { class: "vh", id: "h-now", tabIndex: -1, children: "Home" }),
+      /* @__PURE__ */ a3("h1", { class: "vtitle", id: "h-now", tabIndex: -1, children: "Home" }),
+      /* @__PURE__ */ a3(Notify, {}),
       part("sec-need", "h-need", "Needs you", /* @__PURE__ */ a3(ReqList, { id: "list-need", items: L2.need }), L2.need.length > 0),
       part("sec-mine", "h-mine", "Waiting", /* @__PURE__ */ a3(ReqList, { id: "list-mine", items: L2.mine }), L2.mine.length > 0),
       part("sec-live", "h-live", "Live", /* @__PURE__ */ a3(ReqList, { id: "list-live", items: L2.live }), L2.live.length > 0),
       part("sec-run", "h-run", "Open links", /* @__PURE__ */ a3(LinkList, { id: "list-ready", items: L2.ready }), L2.ready.length > 0),
       /* @__PURE__ */ a3(Steps, {}),
-      /* @__PURE__ */ a3("p", { class: "empty-line", id: "empty-now", hidden: !S2.loaded || L2.need.length + L2.mine.length + L2.live.length + L2.ready.length > 0, children: "Nothing that you can approve is waiting or live." }),
-      /* @__PURE__ */ a3(Scope, { id: "scope-now", which: "now" }),
+      /* @__PURE__ */ a3("p", { class: "empty-line", id: "empty-now", hidden: !S2.loaded || L2.need.length + L2.mine.length + L2.live.length + L2.ready.length > 0, children: "Nothing waiting. Nothing live." }),
+      /* @__PURE__ */ a3(Scope, { id: "scope-now" }),
       /* @__PURE__ */ a3(Bar, { home: true, side, children: [
         making.note("give-note"),
+        /* @__PURE__ */ a3("p", { class: "give-what", id: "give-what", children: [
+          /* @__PURE__ */ a3(Sr, { children: "Makes a link for your agent. Through it the agent can ask for " }),
+          d3.entitlements.length ? /* @__PURE__ */ a3($, { children: [
+            /* @__PURE__ */ a3(Icon, { name: "link" }),
+            /* @__PURE__ */ a3("b", { "data-x": "1", children: d3.entitlements.map(clean).join(", ") }),
+            /* @__PURE__ */ a3("span", { class: "askn", children: [
+              /* @__PURE__ */ a3("span", { class: "asks-signs", "aria-hidden": "true", children: Array.from({ length: d3.max_requests }, () => /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })) }),
+              /* @__PURE__ */ a3("span", { class: "asks-n", children: [
+                d3.max_requests,
+                " requests"
+              ] })
+            ] }),
+            /* @__PURE__ */ a3("span", { class: "give-t", children: [
+              /* @__PURE__ */ a3(Icon, { name: "clock" }),
+              "open ",
+              dur(parseDur(d3.valid))
+            ] })
+          ] }) : /* @__PURE__ */ a3($, { children: [
+            /* @__PURE__ */ a3(Icon, { name: "link" }),
+            /* @__PURE__ */ a3("span", { children: "choose what the link offers" })
+          ] })
+        ] }),
         /* @__PURE__ */ a3("div", { class: "tk-go", children: [
-          /* @__PURE__ */ a3(Btn, { id: "give-now", class: "primary", busy: making.busy, off: making.busy, onClick: giveNow, "aria-describedby": "give-what", children: making.label || [/* @__PURE__ */ a3(Icon, { name: "robot" }), "Give access"] }),
-          /* @__PURE__ */ a3("span", { class: "vh", id: "give-what", children: "Makes a link for your agent. The agent asks through it, and you decide." }),
-          /* @__PURE__ */ a3("a", { class: "btn", href: "#give", id: "give", "aria-label": "Choose what the link offers", children: [
+          /* @__PURE__ */ a3(Btn, { id: "give-now", class: side || L2.need.length ? "" : "primary", busy: making.busy, off: making.busy, onClick: giveNow, "aria-describedby": "give-what", children: making.label || [/* @__PURE__ */ a3(Icon, { name: "link" }), /* @__PURE__ */ a3(Icon, { name: "arrow" }), /* @__PURE__ */ a3(Icon, { name: "robot" }), "New link"] }),
+          /* @__PURE__ */ a3("a", { class: "btn", href: "#give", id: "give", "aria-label": "Another link: choose what it offers and its limits", children: [
             /* @__PURE__ */ a3(Icon, { name: "choose" }),
             "Choose"
           ] })
@@ -2882,11 +3051,24 @@
     ] });
   }
   var NEWEST = 8;
+  function byDay(items) {
+    const out = [];
+    for (const r3 of items) {
+      const name = day(endedAt(r3)).trim() || "today";
+      const last = out[out.length - 1];
+      if (last && last[0] === name) last[1].push(r3);
+      else out.push([name, [r3]]);
+    }
+    return out;
+  }
   function History() {
     const L2 = S2.lists;
     return /* @__PURE__ */ a3($, { children: [
-      /* @__PURE__ */ a3("h1", { class: "vh", id: "h-history", tabIndex: -1, children: "History" }),
-      /* @__PURE__ */ a3(ReqList, { id: "list-past", items: S2.pastAll ? L2.past : L2.past.slice(0, NEWEST) }),
+      /* @__PURE__ */ a3("h1", { class: "vtitle", id: "h-history", tabIndex: -1, children: "History" }),
+      byDay(S2.pastAll ? L2.past : L2.past.slice(0, NEWEST)).map(([name, items], i3) => /* @__PURE__ */ a3("section", { "aria-labelledby": "h-day-" + i3, children: [
+        /* @__PURE__ */ a3("h2", { class: "sec-h sec-day", id: "h-day-" + i3, children: name.slice(0, 1).toUpperCase() + name.slice(1) }),
+        /* @__PURE__ */ a3(ReqList, { id: i3 ? "list-past-" + i3 : "list-past", items })
+      ] }, name)),
       /* @__PURE__ */ a3(Btn, { id: "past-more", class: "quiet", onClick: () => {
         S2.pastAll = !S2.pastAll;
         emit();
@@ -2895,8 +3077,8 @@
         /* @__PURE__ */ a3("h2", { class: "sec-h", id: "h-unused", children: "Links no agent used" }),
         /* @__PURE__ */ a3(LinkList, { id: "list-unused", items: L2.unused })
       ] }),
-      /* @__PURE__ */ a3("p", { class: "empty-line", id: "empty-past", hidden: !S2.loaded || L2.past.length + L2.unused.length > 0, children: "Nothing that you can approve has ended in the last 7 days." }),
-      /* @__PURE__ */ a3(Scope, { id: "scope-past", which: "history" })
+      /* @__PURE__ */ a3("p", { class: "empty-line", id: "empty-past", hidden: !S2.loaded || L2.past.length + L2.unused.length > 0, children: "Nothing has ended in the last 7 days." }),
+      /* @__PURE__ */ a3(Scope, { id: "scope-past" })
     ] });
   }
 
@@ -2936,30 +3118,10 @@
           /* @__PURE__ */ a3(Icon, { name: "back" }),
           /* @__PURE__ */ a3("span", { children: "Home" })
         ] }),
-        /* @__PURE__ */ a3("a", { class: "asks", id: "give-asks", href: "#now", hidden: !asks, children: asks === 1 ? "1 request needs you" : `${asks} requests need you` })
+        /* @__PURE__ */ a3("a", { class: "askn", id: "give-asks", href: "#now", hidden: !asks, children: asks === 1 ? "1 request needs you" : `${asks} requests need you` })
       ] }),
-      /* @__PURE__ */ a3("h1", { class: "vtitle", id: "h-give", tabIndex: -1, children: "What may the agent ask for?" }),
+      /* @__PURE__ */ a3("h1", { class: "vtitle", id: "h-give", tabIndex: -1, children: "New link" }),
       /* @__PURE__ */ a3("form", { id: "form-give", class: "flow", noValidate: true, onSubmit: submit, children: [
-        /* @__PURE__ */ a3("fieldset", { id: "fs-ents", "aria-labelledby": "h-give", children: [
-          /* @__PURE__ */ a3("div", { id: "ents", class: "opts", children: [
-            list.map((e3) => /* @__PURE__ */ a3("label", { class: "opt", children: [
-              /* @__PURE__ */ a3(
-                "input",
-                {
-                  type: "checkbox",
-                  name: "ent",
-                  value: e3.name,
-                  checked: form.entitlements.includes(e3.name),
-                  onChange: (ev) => set({ entitlements: ev.currentTarget.checked ? [...form.entitlements, e3.name] : form.entitlements.filter((x3) => x3 !== e3.name) })
-                }
-              ),
-              /* @__PURE__ */ a3("span", { class: "opt-box", children: /* @__PURE__ */ a3(EntBlock, { e: e3 }) })
-            ] }, e3.name)),
-            !list.length && /* @__PURE__ */ a3("p", { class: "empty-line", children: "Your administrator has not let you approve anything, so you cannot give access." })
-          ] }),
-          /* @__PURE__ */ a3("p", { class: "field-err", id: "ents-err", role: "alert", hidden: !form.err, children: form.err }),
-          /* @__PURE__ */ a3("p", { class: "flow-what", id: "give-last", hidden: !form.again, children: "The same as that access. Change it if you need." })
-        ] }),
         /* @__PURE__ */ a3(
           Btn,
           {
@@ -2969,18 +3131,28 @@
             "aria-controls": "limits",
             onClick: () => {
               setForm((f4) => ({ ...f4, open: !f4.open }));
-              if (!form.open) setTimeout(() => document.getElementById("nreq")?.focus({ preventScroll: true }), 0);
+              if (!form.open) setTimeout(() => document.getElementById("limits")?.scrollIntoView({ block: "nearest" }), 0);
             },
             children: [
               /* @__PURE__ */ a3(Icon, { name: "link" }),
-              /* @__PURE__ */ a3("span", { id: "limits-sum", children: `${n2 === 1 ? "An agent can ask 1 time" : `Agents can ask ${n2} times`}, within ${dur(parseDur(form.valid))}` }),
+              /* @__PURE__ */ a3("span", { id: "limits-sum", "aria-label": `Limits of the link: ${n2 === 1 ? "an agent can ask 1 time" : `agents can ask ${n2} times`}, within ${dur(parseDur(form.valid))}`, children: [
+                /* @__PURE__ */ a3("span", { class: "askn", children: [
+                  /* @__PURE__ */ a3("span", { class: "asks-signs", "aria-hidden": "true", children: n2 <= 6 ? Array.from({ length: n2 }, () => /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })) : /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) }) }),
+                  /* @__PURE__ */ a3("span", { class: "asks-n", children: n2 === 1 ? "1 request" : `${n2} requests` })
+                ] }),
+                /* @__PURE__ */ a3("span", { class: "give-t", children: [
+                  /* @__PURE__ */ a3(Icon, { name: "clock" }),
+                  "open ",
+                  dur(parseDur(form.valid))
+                ] })
+              ] }),
               /* @__PURE__ */ a3(Icon, { name: "chev" })
             ]
           }
         ),
         /* @__PURE__ */ a3("div", { id: "limits", class: "limits", hidden: !form.open, children: [
           /* @__PURE__ */ a3("div", { class: "field", children: [
-            /* @__PURE__ */ a3("label", { for: "nreq", id: "nreq-label", children: "How often agents can ask through this link" }),
+            /* @__PURE__ */ a3("label", { for: "nreq", id: "nreq-label", children: "Requests" }),
             /* @__PURE__ */ a3("div", { class: "stepper", children: [
               /* @__PURE__ */ a3("button", { type: "button", class: "btn step", id: "nreq-less", "aria-label": "One time fewer", "aria-disabled": n2 <= 1 ? "true" : void 0, onClick: () => stepTo(Math.max(1, n2 - 1), n2 - 1 <= 1 ? "1 is the least." : ""), children: /* @__PURE__ */ a3(Icon, { name: "minus" }) }),
               /* @__PURE__ */ a3(
@@ -3002,24 +3174,51 @@
             /* @__PURE__ */ a3("p", { class: "note", id: "nreq-note", role: "status", children: form.range })
           ] }),
           /* @__PURE__ */ a3("fieldset", { class: "field", children: [
-            /* @__PURE__ */ a3("legend", { children: "Agents can ask during (this is not how long access lasts)" }),
+            /* @__PURE__ */ a3("legend", { children: "Link open for" }),
             /* @__PURE__ */ a3("div", { class: "segs", id: "valid", children: VALID.map(([value, words]) => /* @__PURE__ */ a3("label", { class: "seg", children: [
               /* @__PURE__ */ a3("input", { type: "radio", name: "valid", value, checked: form.valid === value, onChange: () => set({ valid: value }) }),
               /* @__PURE__ */ a3("span", { children: words })
             ] }, value)) })
           ] })
         ] }),
+        /* @__PURE__ */ a3("fieldset", { id: "fs-ents", "aria-labelledby": "h-give", children: [
+          /* @__PURE__ */ a3("div", { id: "ents", class: "opts", children: [
+            list.map((e3) => /* @__PURE__ */ a3("label", { class: "opt", children: [
+              /* @__PURE__ */ a3(
+                "input",
+                {
+                  type: "checkbox",
+                  name: "ent",
+                  value: e3.name,
+                  checked: form.entitlements.includes(e3.name),
+                  onChange: (ev) => set({ entitlements: ev.currentTarget.checked ? [...form.entitlements, e3.name] : form.entitlements.filter((x3) => x3 !== e3.name) })
+                }
+              ),
+              /* @__PURE__ */ a3("span", { class: "opt-box", children: /* @__PURE__ */ a3(EntBlock, { e: e3 }) })
+            ] }, e3.name)),
+            !list.length && /* @__PURE__ */ a3("p", { class: "empty-line", children: "Your administrator has not let you approve anything, so you cannot give access." })
+          ] }),
+          /* @__PURE__ */ a3("p", { class: "field-err", id: "ents-err", role: "alert", hidden: !form.err, children: form.err }),
+          /* @__PURE__ */ a3("p", { class: "flow-what", id: "give-last", hidden: !form.again, children: "The same as that access. Change it if you need." })
+        ] }),
         /* @__PURE__ */ a3(Bar, { children: [
           making.note("mklink-note"),
-          /* @__PURE__ */ a3("button", { type: "submit", class: "btn primary", id: "mklink", "aria-busy": making.busy ? "true" : void 0, "aria-disabled": making.busy ? "true" : void 0, children: making.label || "Create link" })
+          !form.entitlements.length && /* @__PURE__ */ a3("p", { class: "bar-hint", id: "mklink-hint", children: "Choose at least one kind of access above." }),
+          /* @__PURE__ */ a3("button", { type: "submit", class: "btn primary", id: "mklink", "aria-busy": making.busy ? "true" : void 0, "aria-disabled": making.busy || !form.entitlements.length ? "true" : void 0, children: making.label || "Create link" })
         ] })
       ] })
     ] });
   }
 
   // src/settings.tsx
+  function serviceName(host) {
+    const h3 = String(host || "");
+    const known = /(^|\.)googleapis\.com$|(^|\.)google\.com$/.test(h3) ? "Google (Chrome or Android)" : /(^|\.)push\.apple\.com$/.test(h3) ? "Apple (iPhone, iPad or Mac)" : /(^|\.)mozilla\.com$/.test(h3) ? "Mozilla (Firefox)" : /(^|\.)windows\.com$/.test(h3) ? "Microsoft (Windows or Edge)" : "";
+    return known || clean(h3 || "an unknown service");
+  }
   function Notifications() {
     const p3 = S2.push, on2 = p3.state === "on", list = p3.devices || [];
+    const [asking, setAsking] = s2("");
     return /* @__PURE__ */ a3("div", { class: "setting", children: [
       /* @__PURE__ */ a3(Icon, { name: "bell" }),
       /* @__PURE__ */ a3("div", { class: "setting-text", children: [
@@ -3053,8 +3252,8 @@
             /* @__PURE__ */ a3("b", { children: d3.id === p3.here ? "This device" : "Another device" }),
             /* @__PURE__ */ a3("span", { class: "sub pair", children: [
               /* @__PURE__ */ a3("span", { children: [
-                "notified through ",
-                clean(d3.service || "an unknown service")
+                "notifications come through ",
+                serviceName(d3.service)
               ] }),
               d3.added ? /* @__PURE__ */ a3("span", { children: [
                 "added ",
@@ -3062,7 +3261,17 @@
               ] }) : null
             ] })
           ] }),
-          /* @__PURE__ */ a3(Btn, { onClick: () => removeDevice(d3.id), "aria-label": `Remove ${d3.id === p3.here ? "this device" : "the other device"} (${clean(d3.service || "")})`, busy: p3.removing === d3.id, children: p3.removing === d3.id ? "Removing…" : "Remove" })
+          d3.id === p3.here ? null : /* @__PURE__ */ a3(Btn, { class: "danger", off: asking === d3.id, "aria-expanded": asking === d3.id ? "true" : "false", onClick: () => setAsking(d3.id), "aria-label": `Remove the other device (${clean(d3.service || "")})`, busy: p3.removing === d3.id, "data-k": "rm-" + d3.id, children: p3.removing === d3.id ? "Removing…" : "Remove" }),
+          asking === d3.id && /* @__PURE__ */ a3("div", { class: "confirm-box device-q", role: "group", "aria-label": "Remove this device?", children: [
+            /* @__PURE__ */ a3("p", { class: "confirm-q", children: "Remove this device? It gets no more notifications for you." }),
+            /* @__PURE__ */ a3("div", { class: "confirm-go confirm-stack", children: [
+              /* @__PURE__ */ a3(Btn, { class: "confirm", onClick: () => {
+                setAsking("");
+                removeDevice(d3.id);
+              }, "data-k": "yes", children: "Yes, remove" }),
+              /* @__PURE__ */ a3(Btn, { onClick: () => setAsking(""), "data-k": "keep", children: "Keep device" })
+            ] })
+          ] })
         ] }, d3.id)) })
       ] })
     ] });
@@ -3072,7 +3281,10 @@
     const [note, setNote] = s2(null);
     const button = _2(null), stay = _2(null);
     y2(() => {
-      if (state === "ask") stay.current?.focus();
+      if (state === "ask") {
+        stay.current?.focus();
+        stay.current?.closest(".setting")?.scrollIntoView({ block: "nearest" });
+      }
     }, [state]);
     const end = sessionEnd();
     async function yes() {
@@ -3097,7 +3309,7 @@
         "button",
         {
           type: "button",
-          class: "btn",
+          class: "btn danger",
           id: "logout",
           ref: button,
           "aria-busy": state === "busy" ? "true" : void 0,
@@ -3113,12 +3325,12 @@
       ),
       /* @__PURE__ */ a3(NoteBox, { id: "logout-note", class: "note setting-note", note, children: state === "ask" && [
         /* @__PURE__ */ a3("p", { class: "confirm-q", children: "Sign out? This ends your sign-in on all your devices." }),
-        /* @__PURE__ */ a3("div", { class: "confirm-go", children: [
+        /* @__PURE__ */ a3("div", { class: "confirm-go confirm-stack", children: [
+          /* @__PURE__ */ a3("button", { type: "button", class: "btn confirm", "data-out": "yes", onClick: yes, children: "Yes, sign out" }),
           /* @__PURE__ */ a3("button", { type: "button", class: "btn", "data-out": "stay", ref: stay, onClick: () => {
             setState("");
             button.current?.focus();
-          }, children: "Stay signed in" }),
-          /* @__PURE__ */ a3("button", { type: "button", class: "btn confirm", "data-out": "yes", onClick: yes, children: "Yes, sign out" })
+          }, children: "Stay signed in" })
         ] })
       ] })
     ] });
@@ -3132,21 +3344,24 @@
         /* @__PURE__ */ a3("h2", { children: "You can approve" }),
         /* @__PURE__ */ a3("p", { class: "setting-state", id: "cat-state", children: list.length ? `${list.length === 1 ? "1 kind" : `${list.length} kinds`} of access: ${list.map((e3) => e3.name).join(", ")}.` : "Nothing. Ask your administrator to add you as an approver." })
       ] }),
-      /* @__PURE__ */ a3(Btn, { id: "cat-open", "aria-expanded": open ? "true" : "false", "aria-controls": "catalogue", hidden: !list.length, onClick: () => setOpen(!open), children: open ? "Hide" : "Show" }),
+      /* @__PURE__ */ a3(Btn, { id: "cat-open", "aria-expanded": open ? "true" : "false", "aria-controls": "catalogue", hidden: !list.length, onClick: () => setOpen(!open), children: open ? "Hide" : list.length === 1 ? "Show it" : `Show all ${list.length}` }),
       /* @__PURE__ */ a3("div", { id: "catalogue", class: "setting-note stack stack-rows", hidden: !open, children: list.map((e3) => /* @__PURE__ */ a3("article", { class: "slip", "aria-label": e3.name, "data-form": "row", children: /* @__PURE__ */ a3("div", { class: "cat", children: /* @__PURE__ */ a3(EntBlock, { e: e3 }) }) }, e3.name)) })
     ] });
   }
   function Settings() {
     return /* @__PURE__ */ a3($, { children: [
-      /* @__PURE__ */ a3("h1", { class: "vh", id: "h-settings", tabIndex: -1, children: "Settings" }),
+      /* @__PURE__ */ a3("h1", { class: "vtitle", id: "h-settings", tabIndex: -1, children: "Settings" }),
       /* @__PURE__ */ a3("div", { class: "ticket", children: [
         /* @__PURE__ */ a3(Notifications, {}),
         /* @__PURE__ */ a3(Session, {}),
         /* @__PURE__ */ a3(Catalogue, {}),
         /* @__PURE__ */ a3("div", { class: "setting", children: [
           /* @__PURE__ */ a3(Icon, { name: "eye" }),
-          /* @__PURE__ */ a3("div", { class: "setting-text", children: /* @__PURE__ */ a3("h2", { children: "What the signs mean" }) }),
-          /* @__PURE__ */ a3(Btn, { id: "help-open", "aria-haspopup": "dialog", onClick: () => openLegend(false), children: "How to read this" })
+          /* @__PURE__ */ a3("div", { class: "setting-text", children: [
+            /* @__PURE__ */ a3("h2", { children: "What the signs mean" }),
+            /* @__PURE__ */ a3("p", { class: "setting-state", children: "The pictures of an access, each part with its name." })
+          ] }),
+          /* @__PURE__ */ a3(Btn, { id: "help-open", "aria-haspopup": "dialog", onClick: () => openLegend(false), children: "Show the signs" })
         ] })
       ] })
     ] });
@@ -3163,7 +3378,7 @@
       const first = S2.legend?.first;
       S2.legend = null;
       emit();
-      if (!first && S2.view === "settings") document.getElementById("help-open")?.focus();
+      if (!first) (document.getElementById("help-open") || document.querySelector('#req [data-k="signs"]'))?.focus();
     }
     const who2 = S2.me ? S2.me.person : "you";
     const base = { plain: true, by: who2, used: true, access: "gate", slots: [], target: { wide: false, names: [], idle: true } };
@@ -3174,8 +3389,8 @@
     const line = (m3) => /* @__PURE__ */ a3(AccWire, { m: { ...base, ...m3 }, labels: false });
     return /* @__PURE__ */ a3("dialog", { id: "help", class: "help", "aria-labelledby": "help-title", ref: show, onClose: closed, children: [
       /* @__PURE__ */ a3("div", { class: "help-head", children: [
-        /* @__PURE__ */ a3("h2", { id: "help-title", children: "How to read this" }),
-        /* @__PURE__ */ a3(Btn, { id: "help-close", class: "primary", onClick: () => dialog.current?.close(), children: "Got it" })
+        /* @__PURE__ */ a3("h2", { id: "help-title", children: "What the signs mean" }),
+        /* @__PURE__ */ a3(Btn, { class: "quiet", "aria-label": "Close", onClick: () => dialog.current?.close(), "data-k": "x", children: /* @__PURE__ */ a3(Icon, { name: "x" }) })
       ] }),
       /* @__PURE__ */ a3("div", { id: "legend", class: "lg", children: open && /* @__PURE__ */ a3($, { children: [
         /* @__PURE__ */ a3(Sr, { children: "A picture shows every access, read from left to right: the person whose link it is, the link, the agent, the approvals, and the target that the access reaches." }),
@@ -3193,7 +3408,7 @@
         /* @__PURE__ */ a3("h3", { children: "Approval" }),
         /* @__PURE__ */ a3("ul", { class: "lg-row", children: [
           part(/* @__PURE__ */ a3("span", { class: "gate", children: /* @__PURE__ */ a3(OpenSlot, { mine: true, bare: true, text: initialOf(who2) }) }), "yours, open"),
-          part(/* @__PURE__ */ a3("span", { class: "gate", children: /* @__PURE__ */ a3(OpenSlot, { bare: true, text: "A" }) }), "another, open"),
+          part(/* @__PURE__ */ a3("span", { class: "gate", children: /* @__PURE__ */ a3("span", { class: "av is-open", children: /* @__PURE__ */ a3(Icon, { name: "person" }) }) }), "another, open"),
           part(/* @__PURE__ */ a3("span", { class: "gate", children: /* @__PURE__ */ a3(Avatar, { p: who2, state: "done" }) }), "given")
         ] }),
         /* @__PURE__ */ a3("h3", { children: "Access" }),
@@ -3215,14 +3430,15 @@
         ] }),
         /* @__PURE__ */ a3("h3", { children: "Can do" }),
         /* @__PURE__ */ a3("ul", { class: "lg-marks", children: MARK_WORDS.map(([x3, means, sign]) => /* @__PURE__ */ a3("li", { children: [
-          /* @__PURE__ */ a3("span", { class: "mark-btn", "aria-hidden": "true", children: [
+          /* @__PURE__ */ a3("span", { class: "lg-mark", "aria-hidden": "true", children: [
             /* @__PURE__ */ a3(Icon, { name: sign }),
             /* @__PURE__ */ a3("b", { children: x3 })
           ] }),
           /* @__PURE__ */ a3(Sr, { children: x3 + ": " }),
           /* @__PURE__ */ a3("span", { class: "lg-w", children: means })
         ] })) })
-      ] }) })
+      ] }) }),
+      /* @__PURE__ */ a3("div", { class: "help-foot", children: /* @__PURE__ */ a3(Btn, { id: "help-close", class: "primary", onClick: () => dialog.current?.close(), children: "Close" }) })
     ] });
   }
 
@@ -3262,7 +3478,7 @@
         await enter();
       } catch (e3) {
         const c3 = codeOf(e3);
-        if (c3 === "passkey_not_done" || c3 === "passkey_failed" || c3 === "forbidden") fail({ kind: "err", lead: "Not signed in.", code: c3, raw: e3.message, text: `No passkey for "${who2}" on this device, or the check failed (cancelled, timed out, or your fingerprint, face or PIN was not accepted). Check the name: capital and small letters count. If you never set up this device, use a one-time code below.` });
+        if (c3 === "passkey_not_done" || c3 === "passkey_failed" || c3 === "forbidden") fail({ kind: "err", lead: "Not signed in.", code: c3, raw: e3.message, text: `The passkey check for “${who2}” did not finish, or this device has no passkey for that name. Check the name (capital letters count) and try again. New on this device? Use “Set up with a code”.` });
         else fail(errNote("Not signed in.", e3, ""));
       }
     }
@@ -3289,11 +3505,12 @@
         await enter("Your passkey is created. You are signed in.");
       } catch (e3) {
         if (codeOf(e3) === "forbidden" && !started) {
-          const cap = /[A-Z]/.test(who2) ? ` You typed “${who2}” with a capital letter: names are matched exactly, so try “${who2.toLowerCase()}” if your administrator wrote it small.` : "";
-          fail({ kind: "err", lead: "Not set up.", raw: e3.message, text: `The name or the code is not right. Type both exactly as your administrator gave them: capital and small letters count.${cap} Your code is still valid: a failed try does not use it up.` }, ["code"]);
+          const cap = /[A-Z]/.test(who2);
+          fail({ kind: "err", lead: "Not set up.", raw: e3.message, text: cap ? `Names are matched exactly. Try “${who2.toLowerCase()}” with small letters. Your code is still valid.` : "The name or the code is not right. Type both exactly as your administrator gave them. Your code is still valid." }, cap ? ["ename"] : []);
           setTimeout(() => {
-            fields.code.current?.focus();
-            fields.code.current?.select();
+            const f4 = cap ? fields.ename.current : fields.code.current;
+            f4?.focus();
+            f4?.select();
           }, 0);
         } else if (started) {
           const x3 = explain(e3, "");
@@ -3314,7 +3531,7 @@
         value,
         onInput: (ev) => {
           set(ev.currentTarget.value);
-          if (p3.bad.includes(id)) setP({ ...p3, bad: p3.bad.filter((b) => b !== id) });
+          if (p3.note && !p3.busy) setP(REST);
         }
       }
     );
@@ -3325,12 +3542,20 @@
       /* @__PURE__ */ a3("h1", { id: "door-title", children: enrol ? "Set up this device" : "Sign in" }),
       /* @__PURE__ */ a3("p", { class: "lede", id: "door-lede", hidden: enrol, children: "Approve short-lived cluster access for your AI agents." }),
       /* @__PURE__ */ a3("p", { id: "signin-flash", class: "flash", role: "status", hidden: !S2.flash, children: S2.flash }),
+      !enrol && !storedName() && /* @__PURE__ */ a3("p", { class: "first-time", id: "first-time", children: [
+        /* @__PURE__ */ a3("span", { children: "First time on this device?" }),
+        /* @__PURE__ */ a3(Btn, { id: "to-enrol-top", onClick: () => {
+          setEnrol(true);
+          setP(REST);
+          at3(name ? "code" : "ename");
+        }, children: "Set up with a code" })
+      ] }),
       /* @__PURE__ */ a3("form", { id: "form-login", noValidate: true, hidden: enrol, onSubmit: signIn, children: [
         /* @__PURE__ */ a3("label", { for: "name", children: label }),
         input("name", name, setName, "username webauthn"),
         button("login", "Sign in with passkey"),
         note("login-note"),
-        /* @__PURE__ */ a3("div", { class: "alt", children: [
+        /* @__PURE__ */ a3("div", { class: "alt", hidden: !storedName(), children: [
           /* @__PURE__ */ a3("p", { children: "No passkey on this device?" }),
           /* @__PURE__ */ a3(Btn, { id: "to-enrol", onClick: () => {
             setEnrol(true);

@@ -1,12 +1,13 @@
 // The pieces every view is made of: the access diagram (person, link, agent, approvals, target), the risk meter, the
-// marks, stamps, notes and buttons. Signs first, words where signs do not speak.
+// marks, stamps, notes and buttons. Signs and shapes carry the message; each sign has one or two words beside it, so
+// that nobody has to guess it, and no sentence stands where a sign can speak.
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { Icon, Ring, markIcon } from "./icons";
 import type { IconName } from "./icons";
 import { HIGH, MARKS, clean, initialOf, markMeans, parseMax, riskOf } from "./model";
 import type { Entitlement, Link } from "./model";
-import { entOf, isMe, me } from "./state";
+import { isMe, me } from "./state";
 import type { Arm, Note, Ui } from "./state";
 import { dur } from "./time";
 
@@ -40,7 +41,7 @@ const STATE_ICON: Record<string, IconName> = { approved: "check", denied: "x", r
 export function Stamp({ s, word, age, pending }: { s: string; word: string; age?: number | null; pending?: boolean }) {
   return <span {...useAged("stamp" + (pending ? " stamp-pending" : ""), age)} data-s={s}><Icon name={STATE_ICON[s] || "clock"} />{word}</span>;
 }
-export const END_ICON: Record<string, IconName> = { ...STATE_ICON, closed: "x" };
+export const END_ICON: Record<string, IconName> = { ...STATE_ICON };
 /** How something ended, large: the loudest thing on an ended view. */
 export function EndWord({ s, word, age }: { s: string; word: string; age: number | null }) {
   return <p {...useAged("stamp end-word", age)} data-s={s}><Icon name={END_ICON[s] || "clock"} />{word}</p>;
@@ -86,9 +87,10 @@ export function useFocusKept(box: string, fallback: string | null): void {
 
 export interface ArmLabels { ask: string; icon: IconName | ""; q: string; keep: string; yes: string }
 /**
- * Two steps, and nothing moves: the pressed button stays where it is (and does nothing on a second press); the question
- * opens above it with the safe answer first. The keyboard focus goes to the safe answer, so a double tap and a double
- * Enter both end without harm, and the view says in words what was not done.
+ * Two steps: the question takes the place of the row that was pressed. The safe answer fills that whole row, so a
+ * second tap on either old button (a double tap on the red one, or a correcting tap where the primary was) ends without
+ * harm; the destructive answer stands in a row of its own above it. The keyboard focus goes to the safe answer, and
+ * the view says in words what was not done.
  */
 export function ArmBtn({ u, what, labels, onArm }: { u: Ui; what: Arm; labels: ArmLabels; onArm: () => void }) {
   const open = u.arm === what;
@@ -99,9 +101,9 @@ export function ConfirmBox({ u, what, labels, onKeep, onYes }: { u: Ui; what: Ar
   return (
     <div class="confirm-box" role="group" aria-label={labels.q}>
       <p class="confirm-q">{labels.q}</p>
-      <div class="confirm-go">
-        <Btn onClick={onKeep} data-act="keep" data-k="keep">{labels.keep}</Btn>
+      <div class="confirm-go confirm-stack">
         <Btn class="confirm" onClick={onYes} data-act={what} data-k="yes">{labels.yes}</Btn>
+        <Btn onClick={onKeep} data-act="keep" data-k="keep">{labels.keep}</Btn>
       </div>
     </div>
   );
@@ -115,15 +117,20 @@ export function Meter({ marks, bare }: { marks: string[] | null | undefined; bar
   return (
     <span class="meter" data-level={level}>
       <span class="meter-bars" aria-hidden="true">{[1, 2, 3].map((i) => <i class={i <= n ? "is-on" : undefined} />)}</span>
-      {!bare && <span class="meter-w">{level === "high" ? "High risk" : level === "raised" ? "Medium risk" : "No risk marked"}</span>}
+      {!bare && <span class="meter-w">{level === "high" ? "High risk" : level === "raised" ? "Medium risk" : "No special risk"}</span>}
     </span>
   );
 }
 /** Every mark this app knows, with what it means and its sign (for the legend). */
 export const MARK_WORDS: [string, string, IconName][] = Object.entries(MARKS).map(([x, means]) => [x, means, markIcon(x)]);
-/** What the access permits: one pictogram per mark with its one word. A press shows what it means. */
+/** The marks of an access in one order everywhere: the most dangerous first. */
+export function sortMarks(marks: string[] | null | undefined): string[] {
+  const order = Object.keys(MARKS), rank = (x: string) => (order.includes(x) ? order.indexOf(x) : order.length);
+  return (marks || []).slice().sort((a, b) => rank(a) - rank(b));
+}
+/** What the access can do: one pictogram per mark with its one word. A press says in one line what it means. */
 export function MarksBig({ marks, u, onTip }: { marks: string[] | null; u: Ui; onTip: (mark: string) => void }) {
-  const m = marks || [];
+  const m = sortMarks(marks);
   if (!m.length) return null;
   const open = u.tip && m.includes(u.tip) ? u.tip : null;
   return (
@@ -138,6 +145,24 @@ export function MarksBig({ marks, u, onTip }: { marks: string[] | null; u: Ui; o
       </ul>
       {open && <p class="tip" role="status"><b data-x="1">{clean(open)}</b> {markMeans(open)}</p>}
     </>
+  );
+}
+/** The same marks small, for a row or a kind in a list: sign and word, nothing to press. */
+export function MarksSmall({ marks }: { marks: string[] | null | undefined }) {
+  const m = sortMarks(marks);
+  if (!m.length) return null;
+  return <span class="marks-s">{m.map((x) => <span class={"mark-s" + (HIGH.includes(x) ? " hi" : "")} data-mark={x}><Icon name={markIcon(x)} /><b data-x="1">{clean(x)}</b></span>)}</span>;
+}
+/** How often an agent can ask through a link: one speech sign per ask, filled when it was used, and the number in two words. */
+export function Asks({ l }: { l: Link }) {
+  const left = Math.max(0, l.max_requests - l.used);
+  return (
+    <span class="askn">
+      <span class="asks-signs" aria-hidden="true">
+        {l.max_requests <= 6 ? Array.from({ length: l.max_requests }, (_, i) => <span class={i < l.used ? "is-used" : undefined}><Icon name="agent" /></span>) : <span><Icon name="agent" /></span>}
+      </span>
+      <span class="asks-n" data-x="1">{l.used ? `${left} of ${l.max_requests} left` : l.max_requests === 1 ? "1 request" : `${l.max_requests} requests`}</span>
+    </span>
   );
 }
 
@@ -184,7 +209,7 @@ export function TargetNode({ t, compact, name }: { t: Target; compact?: boolean;
     <span class="dg-node dg-target">
       <span class="dg-g"><Grid wide={t.wide} idle={t.idle} form={compact ? "right" : "down"} /></span>
       {name ? <span class="dg-l">{name}</span>
-        : t.wide ? <span class="dg-l">{compact ? "cluster" : "whole cluster"}</span>
+        : t.wide ? <span class="dg-l" data-x="1">{compact ? "cluster" : "whole cluster"}</span>
           : t.names.length ? <span class="dg-l dg-name" data-x="1">{t.names.map(clean).join(", ")}</span> : null}
     </span>
   );
@@ -201,9 +226,10 @@ export interface Diagram {
   by: string | null; used: boolean; fetched?: boolean; idle?: boolean;
   access: "none" | "gate" | "live" | "cut"; slots: Slot[]; fresh?: { from: number; age: number } | null;
   cut?: string | null; cutBy?: string | null; span?: string; target: Target;
+  /** One or two words under the agent ("has access", "not yet") and under the approvals ("bob or carol"). */
+  agentNote?: string; gateNote?: string;
   names?: { person: string; link: string; acc: string; target: string };
 }
-const canText = (can: string[] | undefined): string => { const c = can || []; return c.length > 2 ? initialOf(c[0]) + "+" : c.map(initialOf).join(""); };
 /** The link: person to agent. Dashed until an agent has used it. */
 export const LinkWire = ({ used, name }: { used: boolean; name?: string }) => (
   <span class="wire wire-link" data-s={used ? "solid" : "dashed"}><span class="wire-line"><span class="wire-ic"><Icon name="link" /></span></span>{name !== undefined && <span class="dg-l">{name}</span>}</span>
@@ -211,19 +237,19 @@ export const LinkWire = ({ used, name }: { used: boolean; name?: string }) => (
 /** The access: agent to target. `labels: false` leaves the words out (rows, the legend). */
 export function AccWire({ m, labels = true }: { m: Diagram; labels?: boolean }) {
   const slots = m.slots.map((s, i) => (s.open
-    ? <OpenSlot mine={s.mine} text={s.mine ? initialOf(me().person) : canText(s.can)} />
+    ? (s.mine ? <OpenSlot mine text={initialOf(me().person)} /> : <span class="av is-open"><Icon name="person" /></span>)
     : <Avatar p={s.p as string} state="done" age={m.fresh && i >= m.fresh.from ? m.fresh.age : null} />));
   const got = m.slots.filter((s) => !s.open).length;
   const gate = slots.length ? <span class="gate">{slots}</span> : null;
   const wire = (s: string, line: ComponentChildren, label?: ComponentChildren) => <span class="wire wire-acc" data-s={s} data-cut={s === "cut" ? m.cut || undefined : undefined}><span class="wire-line">{line}</span>{labels && label}</span>;
-  if (m.access === "gate") return wire("gate", gate, m.names ? <span class="dg-l">{m.names.acc}</span> : <span class="dg-l"><span data-x="1">{`${got} of ${slots.length}`}</span> approved</span>);
+  if (m.access === "gate") return wire("gate", gate, m.names ? <span class="dg-l">{m.names.acc}</span> : <span class="dg-l"><span data-x="1">{`${got} of ${slots.length}`}</span> approved{m.gateNote && <span class="dg-note">{m.gateNote}</span>}</span>);
   if (m.access === "live") return wire("live", [<span class="pulse" />, gate], <span class="dg-l dg-live">live</span>);
   if (m.access === "cut") {
     // the line runs as far as it got, then it is broken: whoever ended it stands at the break, the rest is grey and the target is dark
     return wire("cut", [
       got ? <span class="gate">{slots.filter((_, i) => !m.slots[i]!.open)}</span> : null,
       <span class="cut-sign" data-s={m.cut || undefined}><Icon name={END_ICON[m.cut || ""] || "x"} />{m.cutBy && <Avatar p={m.cutBy} state="ender" />}</span>,
-    ], m.span ? <span class="dg-l dg-span"><Ring /><span data-x="1">{m.span}</span></span> : null);
+    ], m.span ? <span class="dg-l dg-span">{m.span}</span> : null);
   }
   return wire("none", null);
 }
@@ -235,7 +261,7 @@ export function DiagramEl({ m }: { m: Diagram }) {
       {c ? null : n ? <span class="dg-l">{n.person}</span> : m.by ? <span class="dg-l" data-x="1">{isMe(m.by) ? "you" : clean(m.by)}</span> : null}
     </span>,
     <LinkWire used={m.used} name={n ? n.link : undefined} />,
-    <span class={"dg-node dg-agent" + (m.idle ? " is-idle" : "")}><span class="dg-g"><Bot fetched={m.fetched} /></span>{!c && <span class="dg-l">agent</span>}</span>,
+    <span class={"dg-node dg-agent" + (m.idle ? " is-idle" : "")}><span class="dg-g"><Bot fetched={m.fetched} /></span>{!c && <span class="dg-l">agent{m.agentNote && <span class="dg-note" data-x="1">{m.agentNote}</span>}</span>}</span>,
     // a link in a row or on its own view ends at the agent: whose it is and whether an agent has used it
     !m.short && <AccWire m={m} labels={!c} />,
     !m.short && <TargetNode t={m.target} compact={c} name={n && n.target} />,
@@ -258,21 +284,15 @@ export function EntBlock({ e }: { e: Entitlement }) {
     <>
       <span class="ent-top">
         <span class="row-what"><span class="ent-name" data-x="1">{clean(e.name)}</span> <Meter marks={e.marks} /></span>
-        <span class="ent-max"><Sr> access up to </Sr><Ring /><span data-x="1">{max ? dur(max) : e.max_ttl}</span></span>
+        <span class="ent-max"><Ring /><span>access up to <b data-x="1">{max ? dur(max) : e.max_ttl}</b></span></span>
       </span>
       <span class="ent-desc" data-x="1">{e.description || ""}</span>
-      <span class="row-dg">
-        <Sr>{e.cluster_wide ? " whole cluster. " : ` one namespace: ${names.map(clean).join(", ")}. `}</Sr>
-        <span class="dg dg-s" aria-hidden="true"><TargetNode t={{ wide: e.cluster_wide, names }} compact /></span>
-        {e.marks.length > 0 && <Sr>{` ${e.marks.map(clean).join(", ")}. `}</Sr>}
+      <span class="ent-facts">
+        <span class="ent-fact"><Grid wide={e.cluster_wide} form="bare" /><span data-x="1">{e.cluster_wide ? "whole cluster" : names.map(clean).join(", ")}</span></span>
+        <MarksSmall marks={e.marks} />
         {/* one approval, mine, is the normal case and has no sign; a kind that needs more shows the gate with its places */}
-        {q > 1 && <span class="gate" aria-hidden="true">{Array.from({ length: q }, (_, i) => <OpenSlot mine={i === 0} text={i === 0 ? initialOf(me().person) : undefined} />)}</span>}
-        <Sr>{q === 1 ? " needs 1 approval" : ` needs ${q} approvals`}</Sr>
+        {q > 1 ? <span class="ent-fact ent-q"><span class="gate" aria-hidden="true">{Array.from({ length: q }, (_, i) => <OpenSlot mine={i === 0} text={i === 0 ? initialOf(me().person) : undefined} />)}</span><b>{`${q} approvals`}</b></span> : <Sr> needs 1 approval</Sr>}
       </span>
     </>
   );
 }
-/** The kinds a link offers, as signs in a row: one small cluster per kind, all lit or one cell lit. */
-export const OfferSigns = ({ l }: { l: Link }) => (
-  <span class="offer-signs" aria-hidden="true">{l.entitlements.map((n) => { const e = entOf(n); return <Grid wide={!!e?.cluster_wide} idle={!e} form="bare" />; })}</span>
-);

@@ -2,31 +2,33 @@
 // ended. The view answers one question for its stage: do I approve it, what am I waiting for, how do I stop it, what
 // happened. What a decision depends on is never behind a tap. The facts are a picture first: the head names what is
 // asked, how long and how risky, with one pictogram per thing it can do; the diagram shows who asked through whose
-// link, where it reaches, who approved and what state it is in; the agent's words hang on the agent.
+// link, where it reaches, who approved and what state it is in; the agent's words hang on the agent. No sign stands
+// without a word: where a sign alone was guessed in tests, one or two words stand beside it ("until 10:35", "3 asks",
+// "bob or carol", "has access", "ran 25 min"). Sentences are behind "All details" only.
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { again, approve, arm, cancelApprove, closeLink, copyLink, done, keep, settle, shareLink, toggleEdit, toggleMore, toggleTip } from "./actions";
+import { again, approve, arm, cancelApprove, openLegend, toggleTip, closeLink, copyLink, done, keep, settle, shareLink, toggleEdit, toggleMore } from "./actions";
 import { Bar } from "./dock";
 import { Ago, Icon, Left, Ring } from "./icons";
-import { clean, cutShort, kindRank, linkWord, keyText, nb, pastKey, pastWord, presets, riskOf, spanOf, whereText } from "./model";
+import { askedMore, clean, cutShort, kindRank, linkWord, keyText, nb, pastKey, pastWord, presets, riskOf, spanOf, whereText } from "./model";
 import type { Kind, Link, Req } from "./model";
-import { ArmBtn, Btn, ConfirmBox, DiagramEl, EndWord, EntBlock, FailLine, FreshIcon, MarksBig, Meter, NoteBox, Sr, Stamp, Words, ageOf, freshAge, useFocusKept } from "./parts";
+import { ArmBtn, Asks, Btn, ConfirmBox, MarksBig, DiagramEl, EndWord, EntBlock, FailLine, FreshIcon, Meter, NoteBox, Sr, Stamp, Words, ageOf, freshAge, useFocusKept } from "./parts";
 import type { ArmLabels } from "./parts";
 import { ReqRow, linkDiagram, reqDiagram } from "./rows";
 import { endOf, endText, linkSay, reqSay } from "./say";
-import { S, chosen, emit, entOf, handover, homeOf, isMe, isOpen, linkVm, lui, mineLink, stageTitle, titleOf, ui, waitingOn, who } from "./state";
+import { S, chosen, emit, entOf, handover, homeOf, isMe, isOpen, linkVm, lui, mineLink, moreOpen, stageTitle, titleOf, ui, waitingOn, who } from "./state";
 import type { Access, Shown, Ui } from "./state";
 import { at, clock, day, dur, durWords } from "./time";
 
-const DENY: ArmLabels = { ask: "Deny", icon: "", q: "Deny this request? The agent gets no access.", keep: "Do not deny", yes: "Yes, deny" };
-const DENY_MINE: ArmLabels = { ask: "Deny request", icon: "x", q: "Deny it for everyone? Your approval is dropped and nobody can approve it any more.", keep: "Do not deny", yes: "Yes, deny" };
+const DENY: ArmLabels = { ask: "Deny", icon: "", q: "Deny this request? The agent gets no access.", keep: "Keep request", yes: "Yes, deny" };
+const DENY_MINE: ArmLabels = { ask: "Deny for all", icon: "", q: "Deny it for everyone? Your approval is dropped and nobody can approve it any more.", keep: "Keep request", yes: "Yes, deny" };
 const STOP: ArmLabels = { ask: "Stop access", icon: "revoke", q: "Stop this access now? The agent loses it at once.", keep: "Keep access", yes: "Yes, stop now" };
 function closeLabels(id: string): ArmLabels {
   const n = waitingOn(id), waiting = n === 1 ? "1 waiting request" : `${n} waiting requests`;
   return {
-    ask: "Close link", icon: "x", keep: "Keep link",
+    ask: "Close link", icon: "revoke", keep: "Keep link",
     q: n ? `Close this link? No agent can ask through it any more, and ${waiting} ${n === 1 ? "is" : "are"} refused.` : "Close this link? No agent can ask through it any more.",
-    yes: n ? `Yes, close the link and refuse ${waiting}` : "Yes, close the link",
+    yes: n ? `Yes, close and refuse ${n}` : "Yes, close link",
   };
 }
 const canShare = (): boolean => typeof navigator.share === "function" && window.matchMedia("(pointer: coarse)").matches;
@@ -34,8 +36,11 @@ const Fact = ({ label, children }: { label: string; children: ComponentChildren 
 const Word = ({ children }: { children: ComponentChildren }) => <span class="word">{children}</span>;
 const MoreBtn = ({ id, u, isLink }: { id: string; u: Ui; isLink: boolean }) => (
   <div class="tk-more">
-    <Btn class="quiet more-btn" aria-expanded={u.more ? "true" : "false"} aria-controls={u.more ? "m-" + id : undefined} onClick={() => toggleMore(id, isLink)} data-act="more" data-k="more">Details<Icon name="chev" /></Btn>
+    <Btn class="quiet more-btn" aria-expanded={moreOpen(u) ? "true" : "false"} aria-controls={moreOpen(u) ? "m-" + id : undefined} onClick={() => toggleMore(id, isLink)} data-act="more" data-k="more">{moreOpen(u) ? "Hide details" : "All details"}<Icon name="chev" /></Btn>
   </div>
+);
+const MoreBtnOnly = ({ id, u }: { id: string; u: Ui }) => (
+  <Btn class="quiet more-btn" aria-expanded={moreOpen(u) ? "true" : "false"} aria-controls={moreOpen(u) ? "m-" + id : undefined} onClick={() => toggleMore(id, false)} data-act="more" data-k="more">{moreOpen(u) ? "Hide details" : "All details"}<Icon name="chev" /></Btn>
 );
 /** What an action said back (a failure, "nothing was denied") is part of the page, right above the action, never inside the pinned bar: the bar keeps its size. */
 const Said = ({ u }: { u: Ui }) => <>{u.kept && <p class="said" role="status">{u.kept}</p>}</>;
@@ -69,7 +74,7 @@ function Life({ r, kind, sel }: { r: Req; kind: Kind; sel: number }) {
     const when = r.revoked_at ? [", ", at(r.revoked_at)] : "";
     out.push(r.status === "denied" ? (r.denied_reason === "link_revoked"
       ? step("end", "Denied", "because its link was closed ", by(r.denied_by), ". No access was given.")
-      : step("end", "Denied", by(r.denied_by), ". No access was given. The time is not recorded."))
+      : step("end", "Denied", by(r.denied_by), r.denied_at ? [", ", at(r.denied_at)] : "", r.denied_at ? ". No access was given." : ". No access was given. The time is not recorded."))
       : r.status === "revoked" ? step("end", "Stopped", by(r.revoked_by), when, r.expires ? `, before its end (${at(r.expires)}).` : ".")
         : r.status === "revoking" ? step("end", "Stopping", by(r.revoked_by), when, ". The agent is already cut off. Cleanup continues.")
           : r.expires ? step("end", "Expired", at(r.expires), ": it ran its full time.")
@@ -87,10 +92,10 @@ function Details({ r, u, kind, sel }: { r: Req; u: Ui; kind: Kind; sel: number }
       <Life r={r} kind={kind} sel={sel} />
       <dl class="facts">
         {(String(r.reason || "").length > 220 || kind === "live" || kind === "past") && <Fact label="Agent said"><Sr>(not checked by vibegrant) </Sr><span class="says-full">{clean(r.reason)}</span></Fact>}
-        <Fact label="Agent key"><span class="mono">{keyText(r.key_fingerprint)}</span><span class="sub">The same agent shows the same key. Compare it with what your agent printed.</span></Fact>
+        <Fact label="Agent key"><span class="mono">{keyText(r.key_fingerprint)}</span><span class="sub">{mineLink(l) ? "The same agent shows the same key. Compare it with what your agent printed." : `The same agent shows the same key. ${l ? clean(l.created_by) : "The person who made the link"} can compare it with what their agent printed.`}</span></Fact>
         {r.service_account && <Fact label="Runs as"><Word>{clean(r.service_account)}</Word><span class="sub">The Kubernetes service account made for this access.</span></Fact>}
-        {l && <Fact label="Link">Made {at(l.created)} by <b class="word">{who(clean(l.created_by))}</b>. Offers <Word>{l.entitlements.map(clean).join(", ")}</Word>{`. ${l.used} of ${l.max_requests} requests used. `}<a href={"#l=" + l.id}>{isOpen(linkVm(l)) ? "Open the link" : "All requests through it"}</a></Fact>}
-        {r.status === "pending" && <Fact label="Lapses">{at(r.created + 3600)}<span class="sub">A request that nobody decides ends after 1 hour.</span></Fact>}
+        {l && <Fact label="Link">Made {at(l.created)} by <b class="word">{who(clean(l.created_by))}</b>. Offers <Word>{l.entitlements.map(clean).join(", ")}</Word>{`. ${l.used} of ${l.max_requests} requests used. `}<a class="btn fact-go" href={"#l=" + l.id} onClick={() => { try { history.replaceState(null, "", "#r=" + r.id); } catch { /* the address stays */ } }}>Link page</a></Fact>}
+        {r.status === "pending" && <Fact label="Decide by">{at(r.created + 3600)}<span class="sub">A request that nobody decides ends after 1 hour.</span></Fact>}
         <Fact label="Request"><Word>{r.id}</Word></Fact>
       </dl>
     </div>
@@ -114,9 +119,10 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
   let time: ComponentChildren, extra: ComponentChildren = null;
   if (kind === "ask") {
     // the time is the large numeral with its ring; where a shorter time can be chosen, it is the control for that
-    const fig = [<Ring frac={sel / r.ttl_seconds} />, sel < r.ttl_seconds && [<s class="time-was" data-x="1">{dur(r.ttl_seconds)}</s>, " "], <span class="time-fig" data-x="1">{dur(sel)}</span>];
+    const fig = [<Ring frac={sel / r.ttl_seconds} />, <span class="time-fig" data-x="1">{dur(sel)}</span>];
     time = (
       <div class="tk-time">
+        <span class="time-cap" aria-hidden="true">{sel < r.ttl_seconds ? ["Access for (asked: ", <s class="time-was" data-x="1">{dur(r.ttl_seconds)}</s>, ")"] : "Access for"}</span>
         {canEdit
           ? <button type="button" class="time-edit" id={"g-" + id} aria-expanded={u.edit ? "true" : "false"} aria-controls={u.edit ? "p-" + id : undefined} aria-disabled={u.arm ? "true" : undefined}
               aria-label={`For ${durWords(sel)}${sel < r.ttl_seconds ? `, shorter than the ${durWords(r.ttl_seconds)} asked` : ", as asked"}. Change the time`}
@@ -141,19 +147,20 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
       );
     }
   } else if (kind === "mine") {
-    time = <div class="tk-time"><span class="time-line"><Sr>for </Sr><Ring /><span class="time-fig" data-x="1">{dur(r.ttl_seconds)}</span></span></div>;
+    time = <div class="tk-time"><span class="time-cap">Access for</span><span class="time-line"><Ring /><span class="time-fig" data-x="1">{dur(r.ttl_seconds)}</span></span></div>;
   } else if (kind === "live") {
     const end = r.expires as number;
     time = (
       <div class="tk-time">
+        <span class="time-cap">Time left</span>
         <span class="time-line"><Ring until={end} total={spanOf(r)} /><Left class="time-fig" until={end} /></span>
-        <span class="time-cap closes"><Sr>left, until </Sr><Icon name="closes" /><span data-x="1">{clock(end)}</span></span>
+        <span class="time-cap">ends <span data-x="1">{clock(end)}</span>{askedMore(r) > 0 && [" \u00b7 asked ", <s class="time-was" data-x="1">{dur(askedMore(r))}</s>]}</span>
       </div>
     );
   } else time = <End r={r} u={u} />;
 
   // the one action of the stage, pinned in reach of the thumb: one row
-  const back = u.result ? <Btn key="done" class="primary" onClick={done} data-act="done" data-k="done">Done</Btn> : null;
+  const back = u.result ? <Btn key="done" class={kind === "past" ? "primary" : ""} onClick={done} data-act="done" data-k="done">Back to Home</Btn> : null;
   const need = (r.quorum || 1) - r.approvals.length;
   const two = (what: "deny" | "revoke", labels: ArmLabels) => ({
     q: <ConfirmBox u={u} what={what} labels={labels} onKeep={() => keep(id, false)} onYes={() => settle(id, what)} />,
@@ -168,34 +175,41 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
       <>
         {deny.q}
         <p class="vh" id={"n-" + id}>{starts}</p>
-        <div class="tk-go">
+        {!u.arm && !busy && (need > 1 || level === "high") && <p class="bar-hint">{level === "high" && <b>High risk</b>}{(r.quorum || 1) > 1 && <span>{`${level === "high" ? " \u00b7 " : ""}approval ${r.approvals.length + 1} of ${r.quorum}${need > 1 ? ": no access yet" : ""}`}</span>}</p>}
+        <div class="tk-go" hidden={!!u.arm}>
           {busy ? <Btn key="arm" off={busy === "send" || busy === "cancelling"} onClick={() => cancelApprove(id)} data-act="cancel" data-k="arm">Cancel</Btn> : deny.btn}
           <Btn key="approve" class="primary approve" aria-describedby={`t-r w-${id} g-${id} n-${id}`} busy={!!busy} off={!!busy || !!u.arm} onClick={() => approve(id)} data-act="approve" data-k="approve" data-level={level}>
-            {busy ? (busy === "prepare" ? "Preparing" : busy === "passkey" ? "Waiting for your passkey" : busy === "cancelling" ? "Cancelling" : "Creating access") : [<Icon name="check" />, "Approve"]}
+            {busy ? (busy === "prepare" ? "Preparing" : busy === "passkey" ? "Waiting for your passkey" : busy === "cancelling" ? "Cancelling" : "Creating access") : [<Icon name="check" />, <span>Approve <span class="approve-for" data-x="1">{dur(sel)}</span></span>]}
           </Btn>
         </div>
       </>
     );
   } else if (kind === "mine") {
     const deny = two("deny", DENY_MINE);
-    bar = <>{deny.q}<p class="vh" role="status">You approved. No access yet.</p><div class="tk-go">{deny.btn}{back}</div></>;
+    bar = <>{deny.q}<p class="vh" role="status">You approved. No access yet.</p><div class="tk-go" hidden={!!u.arm}>{deny.btn}{back}</div></>;
   } else if (kind === "live") {
-    const stop = two("revoke", STOP);
-    bar = <>{stop.q}<div class="tk-go">{stop.btn}{back}</div></>;
+    // an access that came through my own link, still open and with nothing else waiting on it: stopping closes that link
+    // too (the agent could ask again through it), and the question says so
+    const also = l && mineLink(l) && isOpen(linkVm(l)) && !waitingOn(l.id) ? l.id : "";
+    const labels = also ? { ...STOP, q: "Stop this access now? The agent loses it at once. Your link is closed too, so that the agent cannot ask again.", yes: "Yes, stop and close link" } : STOP;
+    const stop = { q: <ConfirmBox u={u} what="revoke" labels={labels} onKeep={() => keep(id, false)} onYes={() => settle(id, "revoke", also)} />, btn: <ArmBtn u={u} what="revoke" labels={labels} onArm={() => arm(id, false, "revoke")} /> };
+    bar = <>{stop.q}<div class="tk-go" hidden={!!u.arm}>{stop.btn}{back}</div></>;
   } else if (back) bar = back;
   // repeat use: the same settings again, one press and the passkey away
-  else if (l && mineLink(l)) bar = <Btn class="primary" onClick={() => again(l.id)} data-act="again" data-k="again"><Icon name="link" />New link</Btn>;
+  else if (l && mineLink(l)) bar = <div class="tk-go"><Btn onClick={() => again(l.id)} data-act="again" data-k="again"><Icon name="link" />New link</Btn></div>;
 
   return (
     <>
       {/* when the head has scrolled away, the name, the risk and the time stay in sight at the point of action */}
-      <div class="tk-slim" aria-hidden="true"><div data-level={level}><b>{clean(r.entitlement)}</b><Meter marks={r.marks} />{(kind === "ask" || kind === "mine") && <span class="slim-t">{dur(kind === "ask" ? sel : r.ttl_seconds)}</span>}</div></div>
-      {/* the head: what is asked. Its name, the catalogue's own short description, how long, how risky, and what it can do */}
+      <div class="tk-slim" aria-hidden="true"><div data-level={level}><b>{clean(r.entitlement)}</b><Meter marks={r.marks} />{(kind === "ask" || kind === "mine") && <span class="slim-t">{dur(kind === "ask" ? sel : r.ttl_seconds)}</span>}{kind === "live" && <span class="slim-t"><Left until={r.expires as number} /> left</span>}</div></div>
+      {/* the head: what is asked. Its name, the catalogue's own short description and what it allows, how long, how risky
+          (a meter), and what it can do (one pictogram per mark, each with its one word) */}
       <div class="tk-top" data-level={level}>
         <div class="tk-head">
           <div class="tk-id">
             <h2 class={"tk-what" + nb(r.entitlement)} id="t-r" data-x="1">{clean(r.entitlement)}</h2>{" "}
             {r.description ? <p class="tk-desc" id={"d-" + id} data-x="1">{clean(r.description)}</p> : <p class="tk-desc" id={"d-" + id}>Not in the catalogue any more</p>}
+            {r.permissions && <p class="tk-allows" data-x="1">{clean(r.permissions)}</p>}
             <span class="vh" id={"w-" + id}>{whereText(r)}. </span>
           </div>
           {time}
@@ -209,14 +223,25 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
           {u.result.text && <p>{u.result.text}</p>}
         </div>
       )}
+      {/* the picture: who made the link, the agent, the approvals, where it reaches. A word or two stand under a part where
+          the sign alone would be guessed (who else can approve, whether the agent has picked its access up, how long it ran) */}
       <DiagramEl m={reqDiagram(r, kind, false, kind === "ask" ? sel : 0)} />
       {/* the agent's own words hang on the agent as a speech bubble. Dashed, and marked: nobody checked them. Once the
           decision is made they are with the other facts for an audit, behind Details */}
       {(kind === "ask" || kind === "mine") && (
-        <div class="bubble"><Sr>The agent says (not checked by vibegrant): </Sr><blockquote class="is-clamped" data-x="1">{clean(r.reason)}</blockquote><span class="unsure" aria-hidden="true">not checked</span></div>
+        <div class="bubble"><Sr>The agent says (not checked by vibegrant): </Sr><blockquote class="is-clamped" data-x="1">{clean(r.reason)}</blockquote><span class="unsure" aria-hidden="true">agent says · not checked</span></div>
       )}
-      <MoreBtn id={id} u={u} isLink={false} />
-      {u.more && <Details r={r} u={u} kind={kind} sel={sel} />}
+      {/* the link that this request came through can still take requests: its sign, how many asks are left and until
+          when, and the way to close it, where the person thinks the job is done */}
+      {kind !== "ask" && l && mineLink(l) && isOpen(linkVm(l)) && (
+        <div class="link-still">
+          <span class="link-still-t"><Icon name="link" /><b>open</b><Asks l={linkVm(l)} /><span class="row-unit">until</span><b data-x="1">{clock(l.expires)}</b></span>
+          <span class="link-still-go"><a class="btn" href={"#l=" + l.id} data-k="link" aria-label="Open the page of the link" onClick={() => { try { history.replaceState(null, "", "#r=" + id); } catch { /* the address stays */ } }}>Link page</a><Btn class="danger" off={lui(l.id).arm === "close"} aria-expanded={lui(l.id).arm === "close" ? "true" : "false"} busy={!!lui(l.id).busy} onClick={() => arm(l.id, true, "close")} data-act="close-here" data-k="close-here"><Icon name="revoke" />Close link</Btn></span>
+          <ConfirmBox u={lui(l.id)} what="close" labels={closeLabels(l.id)} onKeep={() => keep(l.id, true)} onYes={() => closeLink(l.id)} />
+        </div>
+      )}
+      <div class="tk-more tk-more2"><MoreBtnOnly id={id} u={u} /><Btn class="quiet signs-btn" aria-haspopup="dialog" aria-label="What the signs mean" onClick={() => openLegend(false)} data-k="signs"><Icon name="eye" />Signs</Btn></div>
+      {moreOpen(u) && <Details r={r} u={u} kind={kind} sel={sel} />}
       <FailLine note={u.note} />
       {kind === "ask" && u.note && u.note.where !== "minor" && <NoteBox class="note said" role="alert" note={u.note} />}
       <Said u={u} />
@@ -232,17 +257,11 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
  * longest time, where it reaches, what it can do, the approvals it needs), and how many asks are left: one small sign
  * per ask that the link allows, filled when it was used. More than eight: a numeral and one sign.
  */
-function Offers({ l, open }: { l: Link; open: boolean }) {
-  const left = Math.max(0, l.max_requests - l.used), n = (k: number) => (k === 1 ? "1 ask" : `${k} asks`);
+function Offers({ l }: { l: Link }) {
   const kinds = l.entitlements.slice().sort((a, b) => kindRank(entOf(a)) - kindRank(entOf(b)) || String(a).localeCompare(String(b)));
   return (
     <div class="offers">
-      <p class="asks-left">
-        <span class="asks-signs" aria-hidden="true">
-          {l.max_requests <= 8 ? Array.from({ length: l.max_requests }, (_, i) => <span class={i < l.used ? "is-used" : undefined}><Icon name="agent" /></span>) : [<b data-x="1">{String(left)}</b>, <span><Icon name="agent" /></span>]}
-        </span>
-        <Sr>{open ? `${n(left)} left of ${l.max_requests}. The agent can ask for:` : `${n(l.used)} came. The link offered:`}</Sr>
-      </p>
+      <p class="asks-left"><Asks l={l} /></p>
       <ul class="offer-list">{kinds.map((name) => { const e = entOf(name); return <li class="offer">{e ? <EntBlock e={e} /> : <span class="ent-name" data-x="1">{clean(name)}</span>}</li>; })}</ul>
     </div>
   );
@@ -258,10 +277,10 @@ function LinkCard({ a }: { a: Access }) {
     <>
       <div class="tk-top">
         <div class="tk-head">
-          <div class="tk-id"><h2 class="tk-what tk-link" id="t-r"><Icon name="link" />Link<Sr>{` for ${l.entitlements.map(clean).join(", ")}`}</Sr></h2></div>
+          <div class="tk-id"><h2 class="tk-what tk-link" id="t-r"><Icon name="link" />{own ? "Your link" : `${clean(l.created_by)}\u2019s link`}<Sr>{` for ${l.entitlements.map(clean).join(", ")}`}</Sr></h2></div>
           {open
-            ? <div class="tk-time"><span class="time-line closes"><Icon name="closes" /><Sr>closes </Sr><span class="time-fig time-fig-s" data-x="1">{clock(l.expires)}</span></span></div>
-            : <div class="tk-time end result" role="status" tabIndex={-1} data-k="result"><EndWord s={key} word={word} age={freshAge(u, "closed")} />{" "}{key === "expired" && <p class="end-by" aria-hidden="true"><span data-x="1">{at(l.expires)}</span></p>}</div>}
+            ? <div class="tk-time"><span class="time-cap">agents can ask until</span><span class="time-line"><span class="time-fig time-fig-s" data-x="1">{clock(l.expires)}</span></span></div>
+            : <div class="tk-time end result" role="status" tabIndex={-1} data-k="result"><EndWord s={key} word={word} age={freshAge(u, "closed")} />{" "}{key === "expired" && <p class="end-by" aria-hidden="true"><span data-x="1">{at(l.expires)}</span></p>}{key === "closed" && (l.revoked_by || l.revoked_at) && <p class="end-by">{l.revoked_by && <span data-x="1">by {who(clean(l.revoked_by))}</span>} {l.revoked_at && <span data-x="1">{at(l.revoked_at)}</span>}</p>}</div>}
         </div>
       </div>
       <DiagramEl m={linkDiagram(l, false)} />
@@ -269,15 +288,22 @@ function LinkCard({ a }: { a: Access }) {
       {/* the link, shown one time; what to do with it as three signs: the link, onto the clipboard, to the agent */}
       {open && url && (
         <div class="linkbox">
-          <p class="once"><Icon name="eye-off" />Shown once</p>
-          <textarea id="link-url" class="mono link-url" readOnly rows={3} spellcheck={false} aria-label="The link. Shown only here, this one time: copy it and give it to your agent" value={url} data-k="url" data-x="1" />
-          <p class="hand-steps" aria-hidden="true"><span><Icon name="link" /></span><Icon name="arrow" /><span><Icon name="clipboard" /></span><Icon name="arrow" /><span><Icon name="robot" /></span></p>
+          <textarea id="link-url" class="mono link-url" readOnly rows={2} spellcheck={false} aria-label="The link. Shown only until you close or reload vibegrant: copy it and give it to your agent" value={url} data-k="url" data-x="1" />
+          {l.used === 0 && (
+            <ol class="hand-steps" aria-label="What to do: copy the link, paste it to your agent, then decide here when the agent asks">
+              <li class={u.copied || lui(id).note?.where === "copy" ? "is-done" : undefined}><span><Icon name="copy" /></span><b>Copy</b></li>
+              <li aria-hidden="true" class="hand-arrow"><Icon name="arrow" /></li>
+              <li><span><Icon name="robot" /></span><b>Paste to agent</b></li>
+              <li aria-hidden="true" class="hand-arrow"><Icon name="arrow" /></li>
+              <li><span><Icon name="check" /></span><b>Decide here</b></li>
+            </ol>
+          )}
         </div>
       )}
-      {open && !url && own && <p class="once once-gone"><Icon name="eye-off" />Not shown again</p>}
-      <Offers l={l} open={open} />
+      {open && !url && own && <p class="once once-gone"><Icon name="eye-off" />Link text not shown again</p>}
+      <Offers l={l} />
       <MoreBtn id={id} u={u} isLink />
-      {u.more && <div class="more" id={"m-" + id}><Words say={linkSay(l)} /></div>}
+      {moreOpen(u) && <div class="more" id={"m-" + id}><Words say={linkSay(l)} /></div>}
       {a.reqs.length > 0 && (
         <div class="thru">
           <h3 class="sec-h">Requests</h3>
@@ -290,7 +316,7 @@ function LinkCard({ a }: { a: Access }) {
       {open ? (
         <Bar>
           <ConfirmBox u={u} what="close" labels={labels} onKeep={() => keep(id, true)} onYes={() => closeLink(id)} />
-          <div class="tk-go">
+          <div class="tk-go" hidden={!!u.arm}>
             <ArmBtn u={u} what="close" labels={labels} onArm={() => arm(id, true, "close")} />
             {url && <Btn key="copy" class={(share ? "" : "primary") + (u.copied ? " is-done" : "")} off={!!u.arm} onClick={() => copyLink(id)} data-act="copy" data-k="copy">
               {u.copied ? <FreshIcon name="check" age={freshAge(u, "copied")} /> : <Icon name="copy" />}{u.copied ? "Copied" : share ? "Copy" : "Copy link"}
@@ -299,7 +325,7 @@ function LinkCard({ a }: { a: Access }) {
             {own && !url && newLink("", false)}
           </div>
         </Bar>
-      ) : own && <Bar>{newLink("primary", true)}</Bar>}
+      ) : own && <Bar><div class="tk-go">{newLink("", true)}</div></Bar>}
     </>
   );
 }
@@ -320,6 +346,7 @@ function useHeadOut(key: string | null): [(n: HTMLElement | null) => void, boole
   }, [key]);
   return [(n) => { box.current = n; }, out];
 }
+const KICK = { ask: "Decide", mine: "Waiting for others", live: "Live", past: "Ended", ready: "Link", ended: "Link, ended" } as const;
 export function AccessView({ x }: { x: Shown | null }) {
   const [box, headOut] = useHeadOut(x ? x.key + x.stage : null);
   useFocusKept("req", S.moved ? "#h-request" : null);
@@ -331,7 +358,7 @@ export function AccessView({ x }: { x: Shown | null }) {
         <a class="back" id="req-back" href={"#" + back}><Icon name="back" /><span id="req-back-t">{titleOf(back)}</span></a>
         <a class="asks" id="req-asks" href="#now" hidden={!others}>{others === 1 ? "1 request needs you" : `${others} requests need you`}</a>
       </div>
-      <h1 class="vh" id="h-request" tabIndex={-1}>{x ? stageTitle(x) : "Access"}</h1>
+      <h1 class="vtitle vkick" id="h-request" tabIndex={-1}>{x ? [KICK[x.stage], <Sr>{": " + stageTitle(x)}</Sr>] : "Access"}</h1>
       <article id="req" class="ticket" ref={box} hidden={gone} data-id={x ? (x.r ? x.r.id : x.l!.id) : undefined} aria-labelledby={x ? "t-r" : undefined} data-headout={headOut ? "true" : undefined}>
         {x && (x.r ? <RequestCard key={x.r.id} r={x.r} kind={x.stage as Kind} l={x.l} /> : <LinkCard key={x.l!.id} a={x.a as Access} />)}
       </article>

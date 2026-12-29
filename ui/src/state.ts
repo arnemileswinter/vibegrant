@@ -1,7 +1,7 @@
 // One store. Everything the screen shows is a function of `S` (what the server said, where the person is) and of the
 // maps below (what the person is doing with one request or link). A change ends with `emit()`, which draws the tree again.
 import type { Down, Explained } from "./api";
-import { clean, kindOf, linkOpen, nameOf, pastWord, linkWord } from "./model";
+import { clean, endedAt, kindOf, linkOpen, nameOf, pastWord, linkWord } from "./model";
 import type { Entitlement, Kind, Link, LinkSetup, Me, PushDevice, Req, Stage } from "./model";
 import { calm, now } from "./time";
 
@@ -46,7 +46,7 @@ export const S = {
   /** Link id to link text, for the life of this page only: never written to storage. */
   issued: new Map<string, string>(),
   firstPaint: true, knownAsks: null as Set<string> | null, bumped: false,
-  stepsSeen: false, stepsOpen: false, scopeOpen: null as "now" | "history" | null,
+  stepsSeen: false, stepsOpen: false,
   keep: null as { person: string; ttl: Map<string, number> } | null, warned: 0,
   making: null as Making | null, makeNote: null as { from: "home" | "give"; note: Note } | null,
   legend: null as { first: boolean } | null,
@@ -81,6 +81,9 @@ export const waitingOn = (id: string): number => S.requests.filter((r) => r.link
 /** Who else can give an approval that is still missing: the people who may approve this kind of access, without those who did. */
 export const restOf = (r: Req): string[] => r.approvers.filter((p) => !r.approvals.includes(p) && !isMe(p)).map(clean);
 export const linkMarks = (l: Link): string[] => [...new Set(l.entitlements.flatMap((n) => entOf(n)?.marks || []))];
+/** On a wide screen there is room: the details of an access are open until the person closes them. */
+export const isWide = (): boolean => (document.getElementById("shell")?.clientWidth || 0) >= 896;
+export const moreOpen = (u: Ui): boolean => (u.more === undefined ? isWide() : u.more);
 export const chosen = (r: Req, u: Ui): number => (u.ttl && u.ttl < r.ttl_seconds ? u.ttl : r.ttl_seconds);
 
 export interface Access { l: Link; reqs: Req[]; cur: Req | null }
@@ -124,7 +127,7 @@ export const sideView = (): "now" | "history" | null => (S.view === "request" ? 
 export function handover(): string {
   const p = S.push;
   if ((p.devices || []).some((d) => d.id !== p.here)) return "Approve here, or from the notification on your other device. This view follows by itself.";
-  return (document.getElementById("shell")?.clientWidth || 0) >= 896 ? "Approve here, or open vibegrant on your phone. This view follows by itself." : "";
+  return isWide() ? "Approve here, or open vibegrant on your phone. This view follows by itself." : "";
 }
 
 // ---------------------------------------------------------------- messages
@@ -185,6 +188,12 @@ function sortLists(): void {
     if (isOpen(l)) { L.ready.push(l); linkEdge = Math.min(linkEdge, l.expires); }
     else if (mineLink(l) && !S.requests.some((r) => r.link === l.id)) L.unused.push(l);
   }
+  // every list has one order that a person can predict: what waits longest first (it lapses first), what ends soonest
+  // first, and in History the newest end first
+  L.need.sort((a, b) => a.created - b.created); L.mine.sort((a, b) => a.created - b.created);
+  L.live.sort((a, b) => (a.expires as number) - (b.expires as number));
+  L.past.sort((a, b) => endedAt(b) - endedAt(a));
+  L.ready.sort((a, b) => a.expires - b.expires); L.unused.sort((a, b) => b.created - a.created);
   // a request that arrives while I am on another view: say so on that view, with a way to open it. On a decision or in
   // set-up the line beside the back link says it; Home lists it.
   const known = S.knownAsks || new Set<string>();

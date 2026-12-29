@@ -1,6 +1,6 @@
 // The pictures in words. Every diagram is one labelled image: its name is these sentences, in the order of the
 // picture, and the same sentences open for everybody behind "Details". Rows of lists get their name here too.
-import { clean, cutShort, durOfMax, enderOf, linkWord, markMeans, moreTimes, needsMany, orList, pastKey, pastWord, period, riskOf, riskWords, spanOf, timesWord, whereText } from "./model";
+import { askedMore, clean, cutShort, durOfMax, enderOf, linkWord, markMeans, moreTimes, needsMany, orList, pastKey, pastWord, period, riskOf, riskWords, spanOf, timesWord, whereText } from "./model";
 import type { Kind, Link, Req } from "./model";
 import { S, entOf, isOpen, linkMarks, linkOf, mineLink, restOf, who } from "./state";
 import { agoText, at, clock, dur, durWords, shortDur } from "./time";
@@ -30,9 +30,11 @@ export function reqSay(r: Req, kind: Kind, sel: number): string[] {
   const what = `${clean(r.entitlement)}, ${whereText(r)}`;
   const out = [
     `An agent that has ${whose(l)} asked at ${at(r.created)}.${l && l.max_requests > 1 ? ` Agents used this link ${l.used} of ${l.max_requests} times.` : ""}`,
-    kind === "live" ? `It has ${what} until ${at(r.expires as number)}.` : kind === "past" ? `It asked for ${what}, for ${durWords(r.ttl_seconds)}.` : `It asks for ${what}, for ${durWords(r.ttl_seconds)}.${sel && sel < r.ttl_seconds ? ` You chose ${durWords(sel)}.` : ""}`,
+    kind === "live" ? `It has ${what} until ${at(r.expires as number)}.${askedMore(r) ? ` It asked for ${durWords(askedMore(r))}; ${durWords(r.ttl_seconds)} was approved.` : ""}`
+      : kind === "past" ? (!r.expires ? `It asked for ${what}, for ${durWords(askedMore(r) || r.ttl_seconds)}.` : askedMore(r) ? `It asked for ${what}, for ${durWords(askedMore(r))}. A shorter time was approved: ${durWords(r.ttl_seconds)}.` : `It asked for ${what}. Access was approved for ${durWords(r.ttl_seconds)}.`)
+        : `It asks for ${what}, for ${durWords(askedMore(r) || r.ttl_seconds)}.${askedMore(r) ? ` Another approver shortened it to ${durWords(r.ttl_seconds)}.` : ""}${sel && sel < r.ttl_seconds ? ` You chose ${durWords(sel)}.` : ""}`,
     `${period(r.description || "This kind of access is no longer in the catalogue")}${r.permissions ? ` Allows: ${period(r.permissions)}` : ""}`,
-    risk(m, "No risk marks on this kind of access."),
+    risk(m, "Your administrator marked no special risk on this kind of access."),
   ];
   if (kind === "ask") out.push(`Needs ${need === 1 ? "1 approval" : `${need} approvals`}.${got.length ? ` Approved by ${names}.` : ""}${open > 1 ? ` Open: yours and ${open - 1 === 1 ? "1 more" : `${open - 1} more`}, from ${others}. Access starts after the last approval.` : " Open: yours. Access starts at once when you approve."}`);
   else if (kind === "mine") out.push(`Needs ${need} approvals. Approved by ${names}. Open: ${open === 1 ? "1 approval" : `${open} approvals`}, from ${others}. No access yet.`);
@@ -52,10 +54,10 @@ export function linkSay(l: Link): string[] {
       : "The link itself was shown one time and cannot be shown again. It still works for the agent that has it. If your agent does not have it, make a new link and close this one.");
   } else {
     const word = linkWord(l);
-    out.push(word === "Closed" ? `Closed before its end (${at(l.expires)}). Who closed it is not recorded.` : word === "Used up" ? `Used up: agents asked ${timesWord(l.used)}, as often as it allowed.` : `Expired at ${at(l.expires)}. Agents asked ${timesWord(l.used)} of ${l.max_requests}.`);
+    out.push(word === "Closed" ? `Closed${l.revoked_by ? ` by ${who(clean(l.revoked_by))}` : ""}${l.revoked_at ? `, ${at(l.revoked_at)}` : ""}, before its end (${at(l.expires)}).${l.revoked_by ? "" : " Who closed it is not recorded."}` : word === "Used up" ? `Used up: agents asked ${timesWord(l.used)}, as often as it allowed.` : `Expired at ${at(l.expires)}. Agents asked ${timesWord(l.used)} of ${l.max_requests}.`);
   }
   out.push(`Each access can last: ${l.entitlements.map((n) => `${clean(n)} ${durOfMax(entOf(n))}`).join("; ")}.`);
-  out.push(risk(linkMarks(l), "No risk marks."));
+  out.push(risk(linkMarks(l), "No special risk marked."));
   return out;
 }
 
@@ -66,13 +68,13 @@ export function endOf(r: Req, time: (t: number) => string = clock): { p: string 
   const key = pastKey(r);
   return {
     p: enderOf(r),
-    when: key === "revoked" || key === "revoking" ? (r.revoked_at ? time(r.revoked_at) : "") : key === "expired" ? time(r.expires as number) : key === "lapsed" ? time(r.created + 3600) : "",
+    when: key === "revoked" || key === "revoking" ? (r.revoked_at ? time(r.revoked_at) : "") : key === "expired" ? time(r.expires as number) : key === "lapsed" ? time(r.created + 3600) : r.denied_at ? time(r.denied_at) : "",
   };
 }
 export function rowLabel(r: Req, kind: Kind): string {
   const what = `${clean(r.entitlement)}, ${whereText(r)}`;
   if (kind === "live") return `Live: ${what}, until ${clock(r.expires as number)}, ${riskWords(r.marks)}, ${r.delivered ? "fetched by the agent" : "not fetched yet"}. Open`;
-  if (kind === "past") { const { p, when } = endOf(r); return `${pastWord(r)}: ${what}, asked for ${durWords(r.ttl_seconds)}${p ? `, by ${who(clean(p))}` : ""}${when ? `, ${when}` : `, asked ${agoText(r.created)}`}. Open`; }
+  if (kind === "past") { const { p, when } = endOf(r); return `${pastWord(r)}: ${what}, ${r.expires ? "approved" : "asked"} for ${durWords(r.ttl_seconds)}${p ? `, by ${who(clean(p))}` : ""}${when ? `, ${when}` : `, asked ${agoText(r.created)}`}. Open`; }
   const got = r.approvals.length, need = Math.max(r.quorum || 1, got);
   const l = linkOf(r.link), rest = kind === "mine" ? restOf(r) : [];
   return `${what}, for ${durWords(r.ttl_seconds)}, ${riskWords(r.marks)}${needsMany(r) ? `, ${got} of ${need} approvals` : ""}${kind === "mine" ? `, you approved${rest.length ? `, waiting for ${orList(rest)}` : ""}` : ""}${l ? (mineLink(l) ? ", asked through your link" : `, asked through ${clean(l.created_by)}\u2019s link`) : ""}. Open`;

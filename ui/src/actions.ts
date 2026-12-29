@@ -6,7 +6,7 @@ import type { Explained } from "./api";
 import { clean, isHighKind, nameOf, settingsOf } from "./model";
 import type { LinkSetup, Req } from "./model";
 import { at as addr, APP } from "./root";
-import { LO, LU, O, S, U, chosen, emit, homeOf, isOpen, kind, lui, me, request, shown, shownId, toast, ui, waitingOn } from "./state";
+import { LO, LU, O, S, U, chosen, emit, homeOf, isOpen, kind, lui, me, moreOpen, request, shown, shownId, toast, ui, waitingOn } from "./state";
 import type { Arm, Note, PushState, Result, Ui, View } from "./state";
 import { calm, dur, now, parseDur } from "./time";
 import { assertPasskey, b64u, cancelCeremony, inCeremony } from "./webauthn";
@@ -30,7 +30,8 @@ function schedule(): void {
   if (S.phase !== "app" || document.hidden) return;
   const busy = S.requests.some((r) => r.status === "pending" || (r.status === "approved" && !r.delivered)) || S.links.some(isOpen);
   // on an access that waits for its next stage (the agent to ask, another person to approve) the view follows within two seconds
-  const watching = S.view === "request" && !!S.stage && ["ready", "ask", "mine"].includes(S.stage.stage);
+  const x = S.view === "request" ? shown() : null;
+  const watching = S.view === "request" && !!S.stage && (["ready", "ask", "mine"].includes(S.stage.stage) || (S.stage.stage === "live" && !!x?.r && !x.r.delivered));
   pollTimer = window.setTimeout(() => refresh({ poll: true }), S.stale ? 8000 : watching ? 2000 : busy ? 5000 : 20000);
 }
 function setSync(state: typeof S.sync): void {
@@ -109,6 +110,7 @@ export function route(): void {
   }
   // a notice about a request has done its job when that request (or the home view, which lists it) is on screen
   S.toasts = S.toasts.filter((t) => !t.go || !(view === "now" || t.go === location.hash));
+  if (prev && prev !== view && (view === "request" || view === "give")) S.toasts = S.toasts.filter((t) => t.err || t.go);
   // the new view says what it is with a short move from the side it came from
   if (prev !== view) S.motion = prev && !calm() ? { back: (DEPTH[view] || 1) < (DEPTH[prev] || 1) } : null;
   emit();
@@ -160,9 +162,9 @@ export async function enter(welcome = ""): Promise<void> {
   S.phase = "app";
   S.view = ""; // so that the first route() counts as a change of view
   route();
-  if (welcome) { toast(welcome); emit(); }
-  // the first time somebody signs in on this device: how to read the pictures, one time, and it can be closed at once
-  if (welcome && !store.get("vibegrant-legend-" + S.me.person)) openLegend(true);
+  // a first sign-in is answered by the "Get ready" list (its first line: passkey created); nothing covers it
+  if (welcome && !stepsState().fresh) { toast(welcome); emit(); }
+  // No lesson before the app: every sign has its words beside it, and the key to the signs is in Settings.
   if (pushSupported()) navigator.serviceWorker.register(addr("sw.js"), { scope: APP }).catch(() => {});
 }
 export async function boot(): Promise<void> {
@@ -243,7 +245,7 @@ export async function approve(id: string): Promise<void> {
     const done = res.status === "approved";
     // The server confirmed it: show its answer at once, then replace it with the next full update.
     O.set(id, { patch: { status: res.status, approved_by_me: true, approvals: [...r.approvals, me().person], approval_times: [...r.approval_times, now()], ttl_seconds: ttl, expires: done ? now() + ttl : null }, seq: S.seq });
-    u.busy = null; u.ttl = undefined; u.more = false; u.edit = false;
+    u.busy = null; u.ttl = undefined; u.edit = false;
     // how many approvals there are is at the gate of the picture
     showResult(id, done ? { kind: "approved", word: "Approved", text: "" } : { kind: "waiting", word: "Waiting", text: "" });
     refresh();
@@ -266,11 +268,11 @@ export async function approve(id: string): Promise<void> {
   }
 }
 /** Deny and stop (revoke): the result shows at once; if the server refuses, the request comes back with the reason. */
-export async function settle(id: string, what: "deny" | "revoke"): Promise<void> {
+export async function settle(id: string, what: "deny" | "revoke", closeToo = ""): Promise<void> {
   const r = request(id), u = ui(id);
   if (!r || u.busy) return;
   const done = what === "deny" ? "Denied" : "Stopped";
-  u.arm = null; u.note = null; u.kept = null; u.busy = { what }; u.more = false; u.edit = false;
+  u.arm = null; u.note = null; u.kept = null; u.busy = { what }; u.edit = false;
   const o = { patch: (what === "deny" ? { status: "denied", denied_by: me().person } : { status: "revoked" }) as Partial<Req>, hold: true, seq: Infinity, wait: false };
   O.set(id, o);
   u.fresh = { what: o.patch.status as string, at: performance.now() };
@@ -286,6 +288,7 @@ export async function settle(id: string, what: "deny" | "revoke"): Promise<void>
     if (res && res.code === "revocation_pending") { o.patch = { status: "revoking", revoked_by: me().person, revoked_at: now() }; o.wait = true; }
     if (!here) toast(what === "deny" ? `Denied ${nameOf(r)}.` : `Stopped ${nameOf(r)}. The agent has lost this access.`);
     emit();
+    if (closeToo) await closeLink(closeToo);
     refresh();
   } catch (e) {
     O.delete(id);
@@ -312,7 +315,7 @@ export function touch(id: string, isLink: boolean, change: (u: Ui) => void, key?
 export const arm = (id: string, isLink: boolean, what: Arm): void => touch(id, isLink, (u) => { u.arm = what; u.edit = false; if (u.note && (u.note.where === "minor" || u.note.where === "copy")) u.note = null; }, "keep");
 export const keep = (id: string, isLink: boolean): void => touch(id, isLink, (u) => { u.kept = u.arm ? KEPT[u.arm] : null; u.arm = null; }, "arm");
 export function toggleMore(id: string, isLink: boolean): void {
-  touch(id, isLink, (u) => { u.more = !u.more; }, "more");
+  touch(id, isLink, (u) => { u.more = !moreOpen(u); }, "more");
   document.getElementById("m-" + id)?.scrollIntoView({ block: "nearest", behavior: calm() ? "auto" : "smooth" });
 }
 export function toggleEdit(id: string): void {
@@ -373,7 +376,10 @@ export async function copyLink(id: string): Promise<void> {
   let ok = false;
   try { await navigator.clipboard.writeText(url); ok = true; } catch { ok = false; }
   u.kept = null;
-  if (ok) { u.copied = true; u.fresh = { what: "copied", at: performance.now() }; u.note = { where: "copy", kind: "ok", lead: "Copied.", text: "Now paste it to your agent." }; }
+  if (ok) {
+    u.copied = true; u.fresh = { what: "copied", at: performance.now() }; u.note = { where: "copy", kind: "ok", lead: "Copied.", text: "Now paste it to your agent." };
+    setTimeout(() => { u.copied = false; emit(); }, 4000);
+  }
   else u.note = { where: "copy", kind: "err", lead: "Not copied.", text: "The browser did not allow it. The link is selected: copy it by hand." };
   emit();
   if (!ok) { const area = document.getElementById("link-url") as HTMLTextAreaElement | null; if (area) { area.focus(); area.select(); } }
@@ -498,7 +504,7 @@ export async function togglePush(): Promise<void> {
   if (p.state === "unsupported") { p.note = { kind: "err", lead: "Not turned on.", text: PUSH_TEXT.unsupported }; emit(); return; }
   const turnOn = p.state !== "on";
   p.busy = true; p.note = null; emit();
-  let note: Note | null = null; // the switch and the line beside it are the result; nothing says it a second time
+  let note: Note | null = turnOn ? null : { kind: "ok", lead: "Turned off.", text: "Turn the switch on again to undo." }; // "On" at the switch is the answer to turning on
   try {
     if (turnOn) {
       const reg = await navigator.serviceWorker.register(addr("sw.js"), { scope: APP });
