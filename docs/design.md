@@ -14,8 +14,10 @@ issued.
 
 - **OpenBao is the authority over the clusters.** It holds the cluster credentials, mints, enforces limits,
   revokes and audits.
-- **Nothing answers without a link.** Every public path needs a valid grant link; there is nothing to probe or
-  spam.
+- **Nothing answers an agent without a link.** Every path for agents needs a valid grant link; there is nothing
+  to probe or spam. The app for the people who approve is the one exception: its sign-in page is at `/app`
+  (the bare address redirects there) and gives nothing without a passkey. With `VG_APP_LISTEN` it is not on the
+  public listener at all.
 - **An approval is a passkey assertion that vibegrant ties to the exact grant shown.**
 - **The credential is encrypted to the agent's key**; whoever sees the link, the request or the transcript
   sees only ciphertext.
