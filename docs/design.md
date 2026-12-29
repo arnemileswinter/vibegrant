@@ -78,14 +78,16 @@ fails at OpenBao too. Persons are enrolled by an administrator: passkey and app,
 ## 7. Revocation
 
 The app lists open links and active grants. Revoking a link refuses its pending and future requests; revoking
-a grant revokes its lease in OpenBao (its ServiceAccount is deleted) and the proxy drops it at once.
+a grant revokes its lease in OpenBao (its ServiceAccount is deleted) and the proxy drops it at once. A
+revocation that OpenBao cannot complete stays `revoking` and is retried until it is done. A grant that ends by
+its time has its lease revoked too, in case OpenBao could not delete the ServiceAccount when the lease ended.
 
 ## 8. Audit
 
-vibegrant emits an event for every link, request, decision, mint, delivery, proxied request and revocation,
-with link ID, grant ID, lease ID, key fingerprint, approvers and parameters, to the log store as it happens.
-With OpenBao's audit log and the Kubernetes API audit log that answers what an agent
-did, under which grant, approved by whom.
+vibegrant emits an event for every link, request, decision, mint, failed mint, delivery, proxied request and
+revocation, with link ID, grant ID, lease ID, key fingerprint, approvers and parameters, to the log store as it
+happens. With OpenBao's audit log and the Kubernetes API audit log that answers what an agent did, under which
+grant, approved by whom.
 
 ## 9. State and deployment
 
@@ -108,6 +110,7 @@ revocation of its own leases.
 | Push spoofed | A push carries no authority; the app shows vibegrant's own state. |
 | Phone lost | Passkeys need biometrics; an administrator removes them. |
 | OpenBao sealed or down | No new grants; existing ones run to expiry. |
+| OpenBao reachable, its Kubernetes engine refused by the cluster | No new grants; the app says so and keeps saying so until the engine has worked again. Running grants end on time by their token's expiry; their ServiceAccounts and bindings are removed once the engine works again. |
 
 ## 11. Implementation
 
