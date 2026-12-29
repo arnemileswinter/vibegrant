@@ -102,9 +102,10 @@ export function Notify({ link }: { link?: boolean }) {
   if (link ? !(S.loaded && pushOff() && !(onIOS() && !standalone())) || isWide() : !notifyOnTop()) return null;
   return (
     <section id="notify" class={link ? "notify notify-link" : "notify"} aria-labelledby="notify-h">
-      <Icon name="bell" />
+      <Icon name="bell-off" />
       <div class="notify-t">
         <h2 id="notify-h">Notifications off</h2>
+        <p class="notify-sub">you miss requests</p>
         {p.note && p.note.kind === "err" && <p class="fail-line" role="alert">{`${p.note.lead} ${p.note.text}`}</p>}
       </div>
       <div class="notify-go">
@@ -123,7 +124,7 @@ function Steps() {
   if (onIOS()) items.push({ k: "install", done: !needInstall, title: "Add vibegrant to your Home Screen", text: "In Safari press Share, then \u201cAdd to Home Screen\u201d. Open vibegrant from there: on an iPhone or iPad notifications work only that way." });
   if (!notifyOnTop()) items.push({
     k: "push", done: p.state === "on", title: "Turn on notifications",
-    text: needInstall ? "Possible after the step above." : p.state === "blocked" ? PUSH_TEXT.blocked : p.state === "unsupported" ? "Not possible in this browser. Keep vibegrant open to see when an agent asks." : "",
+    text: needInstall ? "Possible after the step above." : p.state === "blocked" ? PUSH_TEXT.blocked : p.state === "unsupported" ? "Not possible in this browser. Keep vibegrant open to see when an agent asks." : "Without them you miss requests.",
     go: !needInstall && (p.state === "off" || p.state === "unknown") ? "Turn on" : null, act: togglePush,
     note: p.note && p.note.kind === "err" ? `${p.note.lead} ${p.note.text}` : "",
   });
@@ -209,7 +210,7 @@ export function Home({ side }: { side: boolean }) {
         <p class="give-what" id="give-what">
           <Sr>Makes a link for your agent. Through it the agent can ask for </Sr>
           {d.entitlements.length
-            ? <><Icon name="link" /><b data-x="1">{d.entitlements.map(clean).join(", ")}</b><span class="askn"><span class="asks-signs" aria-hidden="true">{Array.from({ length: d.max_requests }, () => <span><Icon name="agent" /></span>)}</span><span class="asks-n">{d.max_requests} requests</span></span><span class="give-t"><Icon name="clock" />open {dur(parseDur(d.valid))}</span></>
+            ? <><Icon name="link" /><b data-x="1">{d.entitlements.map(clean).join(", ")}</b><span class="askn"><span class="asks-signs" aria-hidden="true">{Array.from({ length: d.max_requests }, () => <span><Icon name="agent" /></span>)}</span><span class="asks-n">may ask {d.max_requests}{"\u00d7"}</span></span><span class="give-t"><Icon name="clock" />open {dur(parseDur(d.valid))}</span></>
             : <><Icon name="link" /><span>choose what the link offers</span></>}
         </p>
         <div class="tk-go">

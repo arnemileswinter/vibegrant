@@ -26,6 +26,7 @@ const ICONS = {
   node: ["M2.5 3h11v4h-11z", "M2.5 9h11v4h-11z", "M4.5 5H6", "M4.5 11H6"],
   mark: ["M8 2.5l6 11H2z", "M8 6.5v3.5", "M8 11.5v.6"],
   bell: BELL,
+  "bell-off": [...BELL, "M3 3l10 10"],
   copy: ["M5.5 5.5h8v8h-8z", "M10.5 5.5v-3h-8v8h3"],
   chev: ["M4 6l4 4 4-4"],
   back: ["M10 3.5 5.5 8l4.5 4.5"],

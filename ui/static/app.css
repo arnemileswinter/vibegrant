@@ -816,7 +816,12 @@ button.mark-btn:active { transform: scale(.95); }
 .opt-box { min-width: 0; }
 .notify-link { margin: var(--s-3) var(--s-4) 0; border: 0; box-shadow: none; background: var(--tint); }
 .notify-link .btn.quiet { display: none; }
-.give-box { padding: var(--s-2) var(--s-3) var(--s-3); border: 1px solid var(--card-edge); border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow); }
+/* a panel with an action looks like the other panels with an action ("First time?", the open link, "Notifications off"):
+   a tinted region with its buttons on it. It is not one more card of a list. */
+.give-box { padding: var(--s-2) var(--s-3) var(--s-3); border-radius: var(--r-card); background: var(--tint); }
+.give-box .btn:not(.primary) { background-color: var(--card); }
+.notify-sub { font-size: var(--t-13); color: var(--ink2); line-height: 1.3; }
+.wire-acc .dg-note { max-width: 6.5rem; margin-inline: auto; text-wrap: balance; }
 .give-box .give-what { margin: 0 0 var(--s-2); }
 .bar-home { border-top: 0; padding-bottom: var(--s-2); }
 /* ---------- motion: shows where something went, or that something is in progress ---------- */

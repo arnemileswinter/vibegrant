@@ -30,7 +30,7 @@ export function reqDiagram(r: Req, kind: Kind, compact: boolean, sel = 0): Diagr
     cut: past ? pastKey(r) : null, cutBy: past ? enderOf(r) : null, span: past ? ranText(r) : "",
     // one or two words where the picture alone would be guessed: has the agent picked its access up; who else can approve
     agentNote: compact ? "" : kind === "live" ? (r.delivered ? "has access" : "not picked up") : past && r.expires ? (r.delivered ? "had access" : "never used") : "",
-    gateNote: compact || past || kind === "live" ? "" : r.approvals.length + 1 < Math.max(r.quorum || 1, r.approvals.length) || kind === "mine" ? (restOf(r).length ? orList(restOf(r)) : "") : "",
+    gateNote: compact || past || kind === "live" ? "" : r.approvals.length + 1 < Math.max(r.quorum || 1, r.approvals.length) || kind === "mine" ? (restOf(r).length ? (kind === "ask" ? "you + " : "") + orList(restOf(r)) : "") : "",
     target: { wide: isWide(r), names: isWide(r) ? [] : [r.namespace], idle: past },
   };
 }

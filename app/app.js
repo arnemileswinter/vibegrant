@@ -1775,6 +1775,7 @@
     node: ["M2.5 3h11v4h-11z", "M2.5 9h11v4h-11z", "M4.5 5H6", "M4.5 11H6"],
     mark: ["M8 2.5l6 11H2z", "M8 6.5v3.5", "M8 11.5v.6"],
     bell: BELL,
+    "bell-off": [...BELL, "M3 3l10 10"],
     copy: ["M5.5 5.5h8v8h-8z", "M10.5 5.5v-3h-8v8h3"],
     chev: ["M4 6l4 4 4-4"],
     back: ["M10 3.5 5.5 8l4.5 4.5"],
@@ -2281,7 +2282,7 @@
       span: past ? ranText(r3) : "",
       // one or two words where the picture alone would be guessed: has the agent picked its access up; who else can approve
       agentNote: compact ? "" : kind2 === "live" ? r3.delivered ? "has access" : "not picked up" : past && r3.expires ? r3.delivered ? "had access" : "never used" : "",
-      gateNote: compact || past || kind2 === "live" ? "" : r3.approvals.length + 1 < Math.max(r3.quorum || 1, r3.approvals.length) || kind2 === "mine" ? restOf(r3).length ? orList(restOf(r3)) : "" : "",
+      gateNote: compact || past || kind2 === "live" ? "" : r3.approvals.length + 1 < Math.max(r3.quorum || 1, r3.approvals.length) || kind2 === "mine" ? restOf(r3).length ? (kind2 === "ask" ? "you + " : "") + orList(restOf(r3)) : "" : "",
       target: { wide: isWide(r3), names: isWide(r3) ? [] : [r3.namespace], idle: past }
     };
   }
@@ -2478,9 +2479,10 @@
     };
     if (link ? !(S2.loaded && pushOff() && !(onIOS() && !standalone())) || isWide2() : !notifyOnTop()) return null;
     return /* @__PURE__ */ a3("section", { id: "notify", class: link ? "notify notify-link" : "notify", "aria-labelledby": "notify-h", children: [
-      /* @__PURE__ */ a3(Icon, { name: "bell" }),
+      /* @__PURE__ */ a3(Icon, { name: "bell-off" }),
       /* @__PURE__ */ a3("div", { class: "notify-t", children: [
         /* @__PURE__ */ a3("h2", { id: "notify-h", children: "Notifications off" }),
+        /* @__PURE__ */ a3("p", { class: "notify-sub", children: "you miss requests" }),
         p3.note && p3.note.kind === "err" && /* @__PURE__ */ a3("p", { class: "fail-line", role: "alert", children: `${p3.note.lead} ${p3.note.text}` })
       ] }),
       /* @__PURE__ */ a3("div", { class: "notify-go", children: [
@@ -2503,7 +2505,7 @@
       k: "push",
       done: p3.state === "on",
       title: "Turn on notifications",
-      text: needInstall ? "Possible after the step above." : p3.state === "blocked" ? PUSH_TEXT.blocked : p3.state === "unsupported" ? "Not possible in this browser. Keep vibegrant open to see when an agent asks." : "",
+      text: needInstall ? "Possible after the step above." : p3.state === "blocked" ? PUSH_TEXT.blocked : p3.state === "unsupported" ? "Not possible in this browser. Keep vibegrant open to see when an agent asks." : "Without them you miss requests.",
       go: !needInstall && (p3.state === "off" || p3.state === "unknown") ? "Turn on" : null,
       act: togglePush,
       note: p3.note && p3.note.kind === "err" ? `${p3.note.lead} ${p3.note.text}` : ""
@@ -2604,8 +2606,9 @@
               /* @__PURE__ */ a3("span", { class: "askn", children: [
                 /* @__PURE__ */ a3("span", { class: "asks-signs", "aria-hidden": "true", children: Array.from({ length: d3.max_requests }, () => /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })) }),
                 /* @__PURE__ */ a3("span", { class: "asks-n", children: [
+                  "may ask ",
                   d3.max_requests,
-                  " requests"
+                  "×"
                 ] })
               ] }),
               /* @__PURE__ */ a3("span", { class: "give-t", children: [
