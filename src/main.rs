@@ -28,6 +28,8 @@ use crate::config::{Settings, Tls};
 
 /// How long a connection may take to send the headers of a request.
 const HEADER_READ: Duration = Duration::from_secs(30);
+/// Connections open at once on the listener for metrics and health.
+const METRICS_CONNECTIONS: usize = 16;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -61,6 +63,7 @@ async fn main() -> Result<()> {
     let https = settings.public_url.scheme() == "https";
     let domain = settings.public_url.host_str().context("public URL host")?.to_owned();
     let connections = settings.max_connections;
+    let per_source = settings.max_connections_per_source;
     let root = settings.root();
     let clients = Arc::new(guard::ClientAddr::new(
         &settings.trusted_proxies,
@@ -72,10 +75,15 @@ async fn main() -> Result<()> {
     // Metrics and health have a listener of their own, plain HTTP, and none unless one is named. Its routes
     // are part of no other listener.
     if let Some(addr) = metrics_listen {
-        let listener = tokio::net::TcpListener::bind(addr).await.context("VG_METRICS_LISTEN")?;
+        let listener = std::net::TcpListener::bind(addr).context("VG_METRICS_LISTEN")?;
+        listener.set_nonblocking(true).context("VG_METRICS_LISTEN")?;
         let routes = metrics::routes(state.clone());
+        // A scraper and the probes of a kubelet need a handful of connections; no more are kept.
+        let acceptor = guard::Capped::new(DefaultAcceptor::new(), METRICS_CONNECTIONS, 0).uncounted();
+        let mut server = axum_server::from_tcp(listener).acceptor(acceptor);
+        http1_timed(server.http_builder());
         tokio::spawn(async move {
-            if let Err(e) = axum::serve(listener, routes).await {
+            if let Err(e) = server.serve(routes.into_make_service()).await {
                 error!(error = %e, "metrics listener");
             }
         });
@@ -112,16 +120,13 @@ async fn main() -> Result<()> {
         None => (harden(public.merge(approvers)), None),
     };
 
-    // One listener: a bounded number of connections, and a connection that does not send its request
-    // headers in time (the first or, kept alive, the next) is closed. Streams in progress are not timed.
+    // One listener: a bounded number of connections, of which one source holds a share at most, and a
+    // connection that does not send its request headers in time (the first or, kept alive, the next) is
+    // closed. Streams in progress are not timed.
     macro_rules! listener {
         ($addr:expr, $acceptor:expr) => {{
-            let mut server = axum_server::bind($addr).acceptor(guard::Capped::new($acceptor, connections));
-            server
-                .http_builder()
-                .http1()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_READ);
+            let mut server = axum_server::bind($addr).acceptor(guard::Capped::new($acceptor, connections, per_source));
+            http1_timed(server.http_builder());
             server
         }};
     }
@@ -169,6 +174,14 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// A time limit on the headers of every request. It is one of HTTP/1; `guard::Capped` admits no HTTP/2.
+pub(crate) fn http1_timed(builder: &mut hyper_util::server::conn::auto::Builder<hyper_util::rt::TokioExecutor>) {
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_READ);
 }
 
 /// Serves `routes` at the root and, when the public URL has a path (`root`, for example `/vibegrant/`), under

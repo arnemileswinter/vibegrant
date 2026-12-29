@@ -1,10 +1,13 @@
 //! Links, requests, approvals, minting and revocation: everything between the HTTP layers and OpenBao.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     future::Future,
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -36,6 +39,11 @@ pub const MIN_ENROL_CODE: usize = 16;
 pub const MAX_PUSH: usize = 10;
 /// How often a check-and-set write starts over before it gives up.
 const CAS_TRIES: usize = 5;
+/// Where the leases that no record names are kept until OpenBao has revoked them.
+const UNRECORDED_LEASES: &str = "state/leases";
+/// The engine is made to read its credential again at most this often. If that did not help a minute ago,
+/// it does not help now, and every write to `kubernetes/config` is a write to OpenBao's storage.
+const RESET_EVERY: Duration = Duration::from_secs(60);
 
 /// What the proxy needs to know about a live grant.
 #[derive(Clone, Debug)]
@@ -152,9 +160,18 @@ pub struct State {
     decide: Mutex<()>,
     /// Revocations that are in force at the proxy but could not be written to KV yet: request -> person.
     unrecorded: Mutex<HashMap<String, String>>,
-    /// Leases that no live grant names and that OpenBao could not revoke yet: minted for a grant that could
-    /// not be recorded, or of a grant that ended while OpenBao could not remove what it had created.
+    /// Leases that no record names and that OpenBao could not revoke yet: minted for a grant that could not
+    /// be recorded. Kept in KV as well (`UNRECORDED_LEASES`), so that a restart does not forget them.
     orphans: Mutex<Vec<String>>,
+    /// `orphans` changed and KV does not have the change yet.
+    orphans_unsaved: AtomicBool,
+    /// What the records said when they were last read: revocations that are recorded and not complete, and
+    /// ended grants whose lease OpenBao has not confirmed gone. For the metrics.
+    left: std::sync::Mutex<(usize, usize)>,
+    /// Sweeps so far; each begins with another of the leases that are left.
+    round: AtomicUsize,
+    /// When the engine was last made to read its credential again.
+    last_reset: std::sync::Mutex<Option<Instant>>,
     /// Whether the cluster refused the credential of OpenBao's Kubernetes engine when it was last used. In
     /// memory, of this instance.
     engine: std::sync::Mutex<Engine>,
@@ -264,6 +281,7 @@ impl State {
         let decoy_key = sha2::Sha256::digest(format!("vibegrant decoy credentials:{}", vapid.secret_b64()));
         let decoys = WebauthnFakeCredentialGenerator::new(&decoy_key).map_err(|e| anyhow!("decoy generator: {e}"))?;
         seal::signer()?;
+        let orphans: Vec<String> = bao.get(UNRECORDED_LEASES).await?.unwrap_or_default();
         let s = Arc::new(Self {
             http: push::client()?,
             limits: Limits::new(settings.rate_link, settings.rate_signin),
@@ -277,7 +295,11 @@ impl State {
             ended: Ended::default(),
             decide: Mutex::new(()),
             unrecorded: Mutex::new(HashMap::new()),
-            orphans: Mutex::new(vec![]),
+            orphans: Mutex::new(orphans),
+            orphans_unsaved: AtomicBool::new(false),
+            left: Default::default(),
+            round: AtomicUsize::new(0),
+            last_reset: Default::default(),
             engine: Default::default(),
         });
         s.reload_live().await?;
@@ -290,7 +312,10 @@ impl State {
         let mut live = HashMap::new();
         // A copy: no lock is held while OpenBao is read.
         let unrecorded: HashSet<String> = self.unrecorded.lock().await.keys().cloned().collect();
+        let mut left = (0, 0);
         for r in self.requests().await? {
+            left.0 += usize::from(r.status == Status::Revoking && !unrecorded.contains(&r.id));
+            left.1 += usize::from(r.lease_left());
             let ended = match r.status {
                 Status::Revoking | Status::Revoked => r.revoked_at,
                 Status::Expired => r.expires,
@@ -308,6 +333,7 @@ impl State {
         }
         self.ended.forget_before(now());
         *self.live.lock().await = live;
+        *self.left.lock().expect("counts") = left;
         Ok(())
     }
 
@@ -331,10 +357,51 @@ impl State {
         self.engine.lock().expect("engine state").refused
     }
 
-    /// What is waiting to be finished, for the metrics: revocations in force at the proxy that are not
-    /// recorded yet, and leases that no live grant names and that OpenBao has not revoked yet.
+    /// What is waiting to be finished, for the metrics: revocations that OpenBao has not completed
+    /// (recorded or, while storage is down, only in force at the proxy), and leases of no live grant that
+    /// OpenBao has not revoked yet. Both come from storage, so a restart does not set them to zero.
     pub async fn waiting(&self) -> (usize, usize) {
-        (self.unrecorded.lock().await.len(), self.orphans.lock().await.len())
+        let (revoking, leases) = *self.left.lock().expect("counts");
+        (
+            self.unrecorded.lock().await.len() + revoking,
+            self.orphans.lock().await.len() + leases,
+        )
+    }
+
+    /// Writes the list of leases that no record names to KV, without those in `gone`, which OpenBao has
+    /// revoked. What another instance has listed there meanwhile is taken over. If the write fails, the
+    /// sweep writes it later.
+    async fn save_orphans(&self, gone: &[String]) {
+        self.orphans.lock().await.retain(|l| !gone.contains(l));
+        let saved = async {
+            for _ in 0..CAS_TRIES {
+                let (stored, version) = self
+                    .bao
+                    .get_versioned::<Vec<String>>(UNRECORDED_LEASES)
+                    .await?
+                    .unwrap_or_default();
+                let list = {
+                    let mut held = self.orphans.lock().await;
+                    for lease in stored {
+                        if !gone.contains(&lease) && !held.contains(&lease) {
+                            held.push(lease);
+                        }
+                    }
+                    held.clone()
+                };
+                match self.bao.put_cas(UNRECORDED_LEASES, &list, version).await {
+                    Ok(_) => return Ok(()),
+                    Err(e) if e.is::<Conflict>() => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            bail!("the list of unrecorded leases kept changing")
+        }
+        .await;
+        self.orphans_unsaved.store(saved.is_err(), Ordering::Relaxed);
+        if let Err(e) = saved {
+            warn!(error = %format!("{e:#}"), "the list of unrecorded leases is not stored yet");
+        }
     }
 
     fn engine_failed(&self, fault: EngineFault, lease: Option<&str>) {
@@ -347,6 +414,12 @@ impl State {
         e.stuck.extend(lease.map(str::to_owned));
     }
 
+    /// As if the last reset of the engine had been more than `RESET_EVERY` ago.
+    #[cfg(test)]
+    pub(crate) fn a_minute_passes_for_the_engine(&self) {
+        *self.last_reset.lock().expect("reset time") = None;
+    }
+
     fn engine_worked(&self) {
         *self.engine.lock().expect("engine state") = Engine::default();
     }
@@ -356,6 +429,13 @@ impl State {
     async fn engine_reset(&self, after: &str) -> bool {
         if !self.settings.bao_engine_reset {
             return false;
+        }
+        {
+            let mut last = self.last_reset.lock().expect("reset time");
+            if last.is_some_and(|at| at.elapsed() < RESET_EVERY) {
+                return false;
+            }
+            *last = Some(Instant::now());
         }
         match self.bao.reset_engine().await {
             Ok(()) => {
@@ -768,6 +848,7 @@ impl State {
             revoked_by: None,
             revoked_at: None,
             lease_id: None,
+            lease_ended: None,
             service_account: None,
             token_hash: None,
             expires: None,
@@ -1027,6 +1108,7 @@ impl State {
         if let Err(e) = self.revoke_lease(lease).await {
             error!(lease, error = %e, "a minted lease was not recorded and could not be revoked yet");
             self.orphans.lock().await.push(lease.to_owned());
+            self.save_orphans(&[]).await;
         }
     }
 
@@ -1126,6 +1208,7 @@ impl State {
     async fn finish_revocation(&self, mut r: Request, version: u64) -> Result<()> {
         if let Some(lease) = &r.lease_id {
             self.revoke_lease(lease).await?;
+            r.lease_ended = Some(now());
         }
         r.status = Status::Revoked;
         r.sealed = None;
@@ -1157,38 +1240,70 @@ impl State {
         }
     }
 
-    /// Marks one request expired if, read again now and under the lock, it still is.
-    async fn expire(&self, id: &RequestId) -> Result<()> {
+    /// Marks one request expired if, read again now and under the lock, it still is. `Ok(true)`: it was
+    /// a grant, and OpenBao has not confirmed yet that its lease is gone.
+    async fn expire(&self, id: &RequestId) -> Result<bool> {
         let lease = {
             let _g = self.decide.lock().await;
             let Some((mut r, version)) = self.load(id).await? else {
-                return Ok(());
+                return Ok(false);
             };
             let t = now();
             let lapsed = r.status == Status::Pending && r.created + PENDING_SECS < t;
             let ended = r.status == Status::Approved && r.expires.is_some_and(|e| e <= t);
             if !(lapsed || ended) {
-                return Ok(());
+                return Ok(false);
             }
             r.status = Status::Expired;
             r.sealed = None;
             match self.store(&r, version).await {
                 Ok(_) => event!("expired", request = id, of = if ended { "grant" } else { "request" }),
                 // It changed in this very moment; the next sweep looks again.
-                Err(e) if e.is::<Conflict>() => return Ok(()),
+                Err(e) if e.is::<Conflict>() => return Ok(false),
                 Err(e) => return Err(e),
             }
             r.lease_id.filter(|_| ended)
         };
-        // OpenBao ends the lease itself. If it could not delete the ServiceAccount and the binding then, the
-        // lease is still there: ask again until it is gone. A lease that is gone answers with success.
-        if let Some(lease) = lease
-            && let Err(e) = self.revoke_lease(&lease).await
-        {
-            warn!(request = %id, lease, error = %format!("{e:#}"), "the grant has ended, but OpenBao has not removed what it created for it");
-            self.orphans.lock().await.push(lease);
+        if lease.is_none() {
+            return Ok(false);
         }
-        Ok(())
+        Ok(!self.end_lease(id).await)
+    }
+
+    /// Asks OpenBao to end the lease of a grant whose time is up, and records that it is gone. OpenBao ends
+    /// the lease itself; if it could not delete the ServiceAccount and the binding then, the lease is still
+    /// there. A lease that is gone answers with success. Until this has worked the record says that the
+    /// lease is left, so the sweep comes back to it, also after a restart. `false`: it is still left.
+    async fn end_lease(&self, id: &RequestId) -> bool {
+        let done = async {
+            let Some((r, _)) = self.load(id).await? else {
+                return Ok(());
+            };
+            let Some(lease) = r.lease_id.clone().filter(|_| r.lease_left()) else {
+                return Ok(());
+            };
+            // `decide` is not held while OpenBao is asked: a decision must not wait for this.
+            self.revoke_lease(&lease).await?;
+            let _g = self.decide.lock().await;
+            let Some((mut r, version)) = self.load(id).await? else {
+                return Ok(());
+            };
+            if !r.lease_left() {
+                return Ok(());
+            }
+            r.lease_ended = Some(now());
+            self.store(&r, version).await?;
+            event!("lease_ended", request = id, lease = lease);
+            anyhow::Ok(())
+        }
+        .await;
+        match done {
+            Ok(()) => true,
+            Err(e) => {
+                warn!(request = %id, error = %format!("{e:#}"), "the grant has ended, but OpenBao has not removed what it created for it");
+                false
+            }
+        }
     }
 
     /// Finishes what a fault left open: revocations not yet recorded, leases not yet revoked.
@@ -1215,19 +1330,28 @@ impl State {
         }
         // One that fails ends the round: the rest would likely fail alike, and each may take as long as
         // OpenBao is given to answer. It goes to the back, so that no lease holds up the others for good.
-        let mut orphans: VecDeque<String> = std::mem::take(&mut *self.orphans.lock().await).into();
-        while let Some(lease) = orphans.pop_front() {
-            if let Err(e) = self.revoke_lease(&lease).await {
-                warn!(lease, waiting = orphans.len() + 1, error = %format!("{e:#}"), "a lease is still not revoked");
-                orphans.push_back(lease);
+        let waiting: Vec<String> = self.orphans.lock().await.clone();
+        let mut gone = vec![];
+        for (n, lease) in waiting.iter().enumerate() {
+            if let Err(e) = self.revoke_lease(lease).await {
+                warn!(lease, waiting = waiting.len() - n, error = %format!("{e:#}"), "a lease is still not revoked");
+                let mut held = self.orphans.lock().await;
+                if let Some(i) = held.iter().position(|l| l == lease) {
+                    let lease = held.remove(i);
+                    held.push(lease);
+                }
                 break;
             }
+            gone.push(lease.clone());
         }
-        self.orphans.lock().await.extend(orphans);
+        if !gone.is_empty() || self.orphans_unsaved.load(Ordering::Relaxed) {
+            self.save_orphans(&gone).await;
+        }
     }
 
-    /// Expires pending requests after an hour and grants at their end, completes revocations, refuses
-    /// what is pending on closed links, and forgets old records after a week.
+    /// Expires pending requests after an hour and grants at their end, completes revocations, has OpenBao
+    /// end the leases of ended grants, refuses what is pending on closed links, and forgets old records
+    /// after a week. A record whose lease is not confirmed gone is not forgotten.
     pub async fn sweep(&self) -> Result<()> {
         let t = now();
         self.live.lock().await.retain(|id, l| {
@@ -1244,12 +1368,16 @@ impl State {
         let closed: HashSet<&str> = links.iter().filter(|l| l.revoked).map(|l| l.id.as_str()).collect();
         // This list is read without the lock and may be stale by the time a record's turn comes; every
         // branch that writes reads its record again under the lock and writes with check-and-set.
+        let (mut revoking, mut leases_left) = (0, 0);
+        let mut with_lease = vec![];
         for r in self.requests().await? {
             let Some(id) = RequestId::parse(&r.id) else { continue };
             let lapsed = r.status == Status::Pending && r.created + PENDING_SECS < t;
             let ended = r.status == Status::Approved && r.expires.is_some_and(|e| e <= t);
             if lapsed || ended {
-                self.expire(&id).await?;
+                leases_left += usize::from(self.expire(&id).await?);
+            } else if r.lease_left() {
+                with_lease.push(id);
             } else if r.status == Status::Pending && closed.contains(r.link.as_str()) {
                 let _g = self.decide.lock().await;
                 self.deny_for_closed_link(&id, None).await?;
@@ -1260,6 +1388,7 @@ impl State {
                     && let Err(e) = self.finish_revocation(r, version).await
                 {
                     warn!(request = %id, error = %format!("{e:#}"), "revocation still pending");
+                    revoking += usize::from(!self.unrecorded.lock().await.contains_key(id.as_str()));
                 }
             } else if matches!(r.status, Status::Denied | Status::Expired | Status::Revoked)
                 && r.created + 7 * 86400 < t
@@ -1267,6 +1396,21 @@ impl State {
                 self.bao.delete(&format!("requests/{id}")).await?;
             }
         }
+        // One that fails ends the round: the rest would likely fail alike, and each may take as long as
+        // OpenBao is given to answer. The next round begins with another, so that none holds up the others.
+        if !with_lease.is_empty() {
+            let first = self.round.fetch_add(1, Ordering::Relaxed) % with_lease.len();
+            with_lease.rotate_left(first);
+            let mut ended = 0;
+            for id in &with_lease {
+                if !self.end_lease(id).await {
+                    break;
+                }
+                ended += 1;
+            }
+            leases_left += with_lease.len() - ended;
+        }
+        *self.left.lock().expect("counts") = (revoking, leases_left);
         for l in &links {
             if l.expires + 7 * 86400 < t {
                 self.bao.delete(&format!("links/{}", l.id)).await?;

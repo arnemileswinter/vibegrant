@@ -294,6 +294,7 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
     router
         // Every route above, and any added later, is behind the same-origin rule and the size limit.
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn(guard::whole_body::<MAX_BODY>))
         .layer(middleware::from_fn_with_state(origin, guard::same_origin))
         .with_state(st)
 }

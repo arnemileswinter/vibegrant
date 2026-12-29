@@ -22,8 +22,6 @@ use crate::{
 
 /// A request holds a public key, a reason and three short fields; nothing an agent sends needs more.
 const MAX_BODY: usize = 64 * 1024;
-/// How long the body of a request may take to arrive. It is at most `MAX_BODY` long.
-const BODY_READ: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -208,7 +206,7 @@ async fn create(State(s): State<Shared>, Source(source): Source, Path(secret): P
         Err(e) => return unavailable(&e),
     }
     // The slot is held while the body arrives; a body that never ends must not keep it.
-    let ask = match tokio::time::timeout(BODY_READ, read_ask(req, &s)).await {
+    let ask = match tokio::time::timeout(crate::guard::BODY_READ, read_ask(req, &s)).await {
         Ok(Ok(a)) => a,
         Ok(Err(r)) => return r,
         Err(_) => return problem(StatusCode::REQUEST_TIMEOUT, "the request body did not arrive in time"),

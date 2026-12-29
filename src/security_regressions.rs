@@ -228,6 +228,7 @@ pub(crate) async fn setup_with(change: impl FnOnce(&mut Settings)) -> (Shared, S
         trusted_proxies: vec![],
         client_addr_header: None,
         max_connections: 1024,
+        max_connections_per_source: 256,
         metrics_listen: None,
     };
     change(&mut settings);
