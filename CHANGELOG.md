@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.0](https://github.com/arnemileswinter/vibegrant/compare/v0.4.0...v0.5.0) (2026-12-29)
+
+
+### Features
+
+* the approval shows the start of the agent's key, and the agent is told to show it ([1cc0f2a](https://github.com/arnemileswinter/vibegrant/commit/1cc0f2a5bfe24653b272eab64081b4a62473c1e5))
+
+
+### Bug Fixes
+
+* leases outlive a restart, engine resets and connections are bounded ([9de1b57](https://github.com/arnemileswinter/vibegrant/commit/9de1b57cc42e4a4d1f60d685303bda3ae4dd0781))
+* security hardening after a review of 0.4.0 ([#15](https://github.com/arnemileswinter/vibegrant/issues/15)) ([4801882](https://github.com/arnemileswinter/vibegrant/commit/480188209b373d3a596175f2280fc7dc9a3e30bb))
+* sign-in starts, session cookie, agent keys, proxy headers, notification text, stalled bodies ([a71caff](https://github.com/arnemileswinter/vibegrant/commit/a71caff28acf480e35477ee8021e4277ef42a54e))
+* what an independent review of this branch found ([db413bd](https://github.com/arnemileswinter/vibegrant/commit/db413bdf80da472e0fcce514bb7b1c5294b3851f))
+
 ## [0.4.0](https://github.com/arnemileswinter/vibegrant/compare/v0.3.0...v0.4.0) (2026-12-29)
 
 
