@@ -1,6 +1,7 @@
 /* vibegrant approver app.
    Simple and calm: neutral surfaces, the system typeface, one accent for the primary action and the selected state.
-   Colour means something or is absent: amber marks risk, red marks stop and deny, the accent marks "go" and "done".
+   Colour means something or is absent: red marks danger (high risk, stop, deny), the accent marks "go" and "done".
+   There is no yellow and no amber: the risk surface is the red of "stop", thinned (the --risk and --tag tokens come from --fail).
    One loud thing per view: the time (how long it is asked for, or how long is left).
    Monospace only for what is literally a machine string: the link and the key fingerprint. */
 
@@ -11,7 +12,7 @@
   --tint: rgb(0 0 0 / .055); --tint-press: rgb(0 0 0 / .11);
   --accent: #14694f; --on-accent: #ffffff; --accent-text: #14694f; --accent-tint: rgb(20 105 79 / .12); --accent-press: #0f5540;
   --fail: #b3261e; --fail-bg: #b3261e; --on-fail: #ffffff; --fail-tint: rgb(179 38 30 / .1);
-  --risk: #fdf2d0; --risk-ink: #18191b; --risk-ink2: #5e4a16; --risk-lead: #7a4b00; --tag: #f6d87c; --tag-ink: #3b2a00;
+  --risk: #f7e9e8; --risk-ink: #18191b; --risk-ink2: #5b5f66; --risk-lead: #b3261e; --tag: rgb(179 38 30 / .12); --tag-ink: #18191b;
   --card-edge: var(--hair); --shadow: 0 1px 2px rgb(0 0 0 / .04);
 
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
@@ -33,7 +34,7 @@
     --tint: rgb(255 255 255 / .09); --tint-press: rgb(255 255 255 / .16);
     --accent: #4fc39b; --on-accent: #0b1a14; --accent-text: #6bd3ad; --accent-tint: rgb(79 195 155 / .18); --accent-press: #74d6b3;
     --fail: #ff8f85; --fail-bg: #f0766b; --on-fail: #1c0a08; --fail-tint: rgb(255 143 133 / .16);
-    --risk: #3a2f14; --risk-ink: #f6efd9; --risk-ink2: #d9c58a; --risk-lead: #f3c65a; --tag: #5c4a14; --tag-ink: #ffe9ad;
+    --risk: #423131; --risk-ink: #eeeeef; --risk-ink2: #b4b6ba; --risk-lead: #ff8f85; --tag: rgb(255 143 133 / .2); --tag-ink: #eeeeef;
     --card-edge: transparent; --shadow: none;
   }
 }
@@ -232,7 +233,7 @@ input.is-bad { border-color: var(--fail); border-width: 2px; }
 .cat { display: grid; gap: .125rem; padding: var(--s-3) 0; }
 
 /* ---------- one access ---------- */
-/* the head: what, where, how long. A high-risk access has a head on an amber surface, with the words "High risk". */
+/* the head: what, where, how long. A high-risk access has a head on a thin red surface, with the words "High risk". */
 .tk-top { padding: var(--s-4) var(--s-4) var(--s-3); border-radius: var(--r-card) var(--r-card) 0 0; }
 .tk-top[data-level="high"] { --ink: var(--risk-ink); --ink2: var(--risk-ink2); background: var(--risk); color: var(--risk-ink); }
 .tk-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s-1) var(--s-4); align-items: flex-start; }
