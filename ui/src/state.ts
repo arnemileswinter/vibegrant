@@ -35,7 +35,7 @@ export const S = {
   bootSlow: false, bootFail: null as Explained | null, flash: "",
   me: null as Me | null,
   requests: [] as Req[], links: [] as Link[], loaded: false,
-  /** Set while the server says that creating access fails. */
+  /** Set when the server's last try to create or remove access was refused by the cluster. */
   minting: null as Health["minting"],
   view: "" as View | "", target: null as string | null, access: null as string | null, linkOnly: false, follow: null as string | null,
   stage: null as { key: string | null; stage: Stage } | null, moved: false,

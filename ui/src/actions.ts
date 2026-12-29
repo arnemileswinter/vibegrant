@@ -264,7 +264,7 @@ export async function approve(id: string): Promise<void> {
       u.note = { kind: "err", lead: "Not approved.", code: "conflict", raw: String((e as Error).message || ""), text: `This request changed while you were confirming. ${what} Nothing was approved. Look at it again and decide.` };
     }
     emit();
-    if (u.note.gone || u.note.down || u.note.code === "mint_failed") refresh();
+    if (u.note.gone || u.note.down || u.note.code === "mint_failed" || u.note.code === "mint_unanswered") refresh();
   }
 }
 /** Deny and stop (revoke): the result shows at once; if the server refuses, the request comes back with the reason. */

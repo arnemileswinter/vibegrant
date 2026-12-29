@@ -123,6 +123,7 @@ const ERRORS: Record<string, (u: string, e: unknown) => Told> = {
   rate_limited: (u, e) => ({ text: `Too many tries. ${u} Wait ${e instanceof ApiError && e.retryAfter ? `${e.retryAfter} seconds` : "a minute"}, then try again.` }),
   storage_unavailable: (u) => ({ text: `vibegrant cannot reach its storage (OpenBao), which keeps the requests and hands out access. ${u} Try again in a minute. If it keeps failing, tell your administrator.`, down: "storage" }),
   mint_failed: (u) => ({ text: `vibegrant reached OpenBao, but OpenBao did not create the access in the cluster. ${u} Trying again is unlikely to help. Give your administrator the reference below.` }),
+  mint_unanswered: (u) => ({ text: `vibegrant reached OpenBao, but OpenBao did not say in time whether it created the access in the cluster. ${u} If it was created after all, nobody received it, and it ends by itself. You can try again. If it keeps failing, give your administrator the reference below.` }),
   unknown: (u, e) => ({ text: `vibegrant refused this${e instanceof ApiError && e.status ? ` (code ${e.status})` : ""}. ${u} Try again. If it keeps failing, show the technical detail to your administrator.` }),
 };
 const msg = (e: unknown): string => String((e as Error | null)?.message || "");

@@ -219,7 +219,7 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
       {u.more && <Details r={r} u={u} kind={kind} sel={sel} />}
       {kind === "ask" && S.minting && (
         <p class="fail-line" id={"m-" + id} role="status">
-          <strong>New access cannot be created at the moment. </strong>It first failed <Ago t={S.minting.failing_since} />. Approving will probably fail until your administrator has repaired OpenBao's Kubernetes engine.
+          <strong>Creating access last failed <Ago t={S.minting.last_failed || S.minting.failing_since} />. </strong>The cluster did not accept OpenBao's sign-in. Approving tries again: it works if your administrator has repaired that since, and fails again if not.
         </p>
       )}
       <FailLine note={u.note} />
