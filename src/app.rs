@@ -23,6 +23,7 @@ use webauthn_rs::prelude::{
 };
 
 use crate::{
+    bao::{EngineFault, MintFailed},
     guard::{self, Source},
     model::{Evidence, Grant, PushSubscription, Status, now, random_token, sha256_hex},
     push,
@@ -251,6 +252,7 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
             "/app/api/push",
             get(push_list).post(push_subscribe).delete(push_unsubscribe),
         )
+        .route("/app/api/health", get(health))
         .route("/app/api/requests", get(requests))
         .route("/app/api/requests/{id}/approve", post(approve_start))
         .route("/app/api/requests/{id}/deny", post(deny))
@@ -313,7 +315,8 @@ fn session_cookie(root: &str, value: &str, max_age: u64) -> String {
 // Every error answer is `{"error": <text for a person>, "code": <stable word for the app>}`. Codes:
 // not_signed_in (401), forbidden (403), bad_origin (403, from guard), passkey_failed (403),
 // invalid_input (400), ceremony_expired (400), not_found (404), conflict (409), rate_limited (429),
-// storage_unavailable (503). One success answer also carries a code: revocation_pending (202).
+// storage_unavailable (503), mint_failed (500), mint_unanswered (500). One success answer also carries a
+// code: revocation_pending (202).
 
 fn fail(status: StatusCode, code: &str, text: impl std::fmt::Display) -> Response {
     (status, Json(json!({ "error": text.to_string(), "code": code }))).into_response()
@@ -339,8 +342,27 @@ fn internal(e: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
+/// OpenBao was reached and vibegrant holds no access from it. Not a 503: the storage works, and the app
+/// treats a 503 as storage that is down.
+fn mint_failed(e: &anyhow::Error, f: &MintFailed) -> Response {
+    let reference = random_token(6);
+    tracing::error!(reference, error = %format!("{e:#}"), "app API: the access could not be created");
+    let (text, code) = match f.fault {
+        EngineFault::Unanswered => ("no answer whether the access was created", "mint_unanswered"),
+        _ => ("the access could not be created", "mint_failed"),
+    };
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": text, "code": code, "ref": reference })),
+    )
+        .into_response()
+}
+
 /// An error from `State`: a refusal goes to the caller with its own text, anything else is internal.
 fn refused(e: anyhow::Error) -> Response {
+    if let Some(f) = e.downcast_ref::<MintFailed>() {
+        return mint_failed(&e, f);
+    }
     match e.downcast_ref::<Refusal>() {
         Some(r) => {
             let status = match r.code {
@@ -795,6 +817,18 @@ async fn push_unsubscribe(State(st): State<AppState>, headers: HeaderMap, Input(
         }
         Err(e) => refused(e),
     }
+}
+
+/// What this instance last saw when it asked OpenBao to create or remove access: `minting` is set while
+/// the last answer was that the cluster refuses the engine's credential. Nothing of OpenBao's own text.
+async fn health(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(r) = signed_in(&st, &headers).await {
+        return r;
+    }
+    let minting =
+        st.s.engine_refused()
+            .map(|(first, last)| json!({ "failing_since": first, "last_failed": last }));
+    Json(json!({ "minting": minting })).into_response()
 }
 
 // ---- requests

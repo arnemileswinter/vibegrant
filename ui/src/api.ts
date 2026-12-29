@@ -1,7 +1,7 @@
 // The server: one typed call per endpoint, and the one place where a failure gets its code and its words.
 import { at } from "./root";
 import { heard } from "./time";
-import type { Ceremony, Grant, Link, LinkSetup, Me, PushDevice, Req, Status } from "./model";
+import type { Ceremony, Grant, Health, Link, LinkSetup, Me, PushDevice, Req, Status } from "./model";
 import type { CreateOptions, Credential, GetOptions } from "./webauthn";
 
 /** A call that failed: no answer (`network`), or the server's `{"error","code"}` with its status. */
@@ -53,6 +53,7 @@ export const server = {
   me: () => call<Me>("me"),
   requests: () => call<Req[]>("requests"),
   links: () => call<Link[]>("links"),
+  health: () => call<Health>("health"),
   loginStart: (person: string) => call<Started<GetOptions>>("login/start", { person }),
   loginFinish: (ceremony: string, credential: Credential) => call<{ person: string }>("login/finish", { ceremony, credential }),
   enrolStart: (person: string, code: string) => call<Started<CreateOptions>>("enrol/start", { person, code }),
@@ -121,6 +122,8 @@ const ERRORS: Record<string, (u: string, e: unknown) => Told> = {
   conflict: (u) => ({ text: `This changed while you were confirming. ${u} Look at it again and decide.`, gone: true }),
   rate_limited: (u, e) => ({ text: `Too many tries. ${u} Wait ${e instanceof ApiError && e.retryAfter ? `${e.retryAfter} seconds` : "a minute"}, then try again.` }),
   storage_unavailable: (u) => ({ text: `vibegrant cannot reach its storage (OpenBao), which keeps the requests and hands out access. ${u} Try again in a minute. If it keeps failing, tell your administrator.`, down: "storage" }),
+  mint_failed: (u) => ({ text: `vibegrant reached OpenBao, but OpenBao did not create the access in the cluster. ${u} Trying again is unlikely to help. Give your administrator the reference below.` }),
+  mint_unanswered: (u) => ({ text: `vibegrant reached OpenBao, but OpenBao did not say in time whether it created the access in the cluster. ${u} If it was created after all, nobody received it, and it ends by itself. You can try again. If it keeps failing, give your administrator the reference below.` }),
   unknown: (u, e) => ({ text: `vibegrant refused this${e instanceof ApiError && e.status ? ` (code ${e.status})` : ""}. ${u} Try again. If it keeps failing, show the technical detail to your administrator.` }),
 };
 const msg = (e: unknown): string => String((e as Error | null)?.message || "");

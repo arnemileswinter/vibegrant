@@ -2,7 +2,7 @@
 // maps below (what the person is doing with one request or link). A change ends with `emit()`, which draws the tree again.
 import type { Down, Explained } from "./api";
 import { clean, endedAt, kindOf, linkOpen, nameOf, pastWord, linkWord } from "./model";
-import type { Entitlement, Kind, Link, LinkSetup, Me, PushDevice, Req, Stage } from "./model";
+import type { Entitlement, Health, Kind, Link, LinkSetup, Me, PushDevice, Req, Stage } from "./model";
 import { calm, now } from "./time";
 
 export type View = "now" | "request" | "give" | "history" | "settings";
@@ -35,6 +35,8 @@ export const S = {
   bootSlow: false, bootFail: null as Explained | null, flash: "",
   me: null as Me | null,
   requests: [] as Req[], links: [] as Link[], loaded: false,
+  /** Set when the server's last try to create or remove access was refused by the cluster. */
+  minting: null as Health["minting"],
   view: "" as View | "", target: null as string | null, access: null as string | null, linkOnly: false, follow: null as string | null,
   stage: null as { key: string | null; stage: Stage } | null, moved: false,
   from: null as "now" | "history" | null, left: null as string | null, seeking: false, pastAll: false, prefill: null as LinkSetup | null,

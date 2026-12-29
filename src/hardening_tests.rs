@@ -242,6 +242,254 @@ async fn the_app_api_does_not_pass_on_internal_errors() {
     assert!(v["ref"].is_string());
 }
 
+/// Approves `id` through the routes, passkey check included; returns the answer of the last step.
+async fn approve_by_passkey(base: &str, session: &str, phone: &mut Authenticator, id: &str) -> reqwest::Response {
+    let path = format!("/app/api/requests/{id}/approve");
+    let start: Value = call(base, "POST", &path, session, Some(json!({})))
+        .await
+        .json()
+        .await
+        .unwrap();
+    call(
+        base,
+        "POST",
+        "/app/api/act/finish",
+        session,
+        Some(json!({ "ceremony": start["ceremony"], "credential": phone.assert(&start["options"]) })),
+    )
+    .await
+}
+
+async fn minting(base: &str, session: &str) -> Value {
+    let resp = call(base, "GET", "/app/api/health", session, None).await;
+    assert_eq!(resp.status(), 200);
+    resp.json::<Value>().await.unwrap()["minting"].clone()
+}
+
+/// What OpenBao 2.7.4 answers a mint with when the cluster refuses the credential of its Kubernetes engine.
+const REFUSED_CREDENTIAL: &str = r#"{"errors":["1 error occurred:\n\t* failed to create RoleBinding/ClusterRoleBinding 'x' for y: Unauthorized\n\n"]}"#;
+/// And when the role does not allow the namespace.
+const REFUSED_NAMESPACE: &str = r#"{"errors":["kubernetes_namespace 'x' is not present in role's allowed_kubernetes_namespaces or does not match role's label selector allowed_kubernetes_namespace_selector"]}"#;
+
+/// OpenBao answers, but its Kubernetes engine cannot create the access: the app is told exactly that, with
+/// a reference and nothing of OpenBao's text, and not that the storage is down. Nothing is approved, and
+/// that the engine's credential was refused is remembered until a mint succeeds.
+#[tokio::test]
+async fn a_mint_that_openbao_cannot_do_is_not_reported_as_storage_being_down() {
+    let (s, mock) = setup().await;
+    let base = serve_app(&s).await;
+    let mut phone = Authenticator::new();
+    let session = enrol(&s, &base, "alice", &phone).await;
+    let r = pending_request(&s, "read", "").await;
+    assert!(minting(&base, &session).await.is_null());
+    assert_eq!(call(&base, "GET", "/app/api/health", "", None).await.status(), 401);
+
+    mock.lock().unwrap().fail_mint = Some((500, REFUSED_CREDENTIAL.into()));
+    let before = now();
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 500);
+    let body = fin.text().await.unwrap();
+    assert_no_internals(&body);
+    assert!(!body.contains("Unauthorized"), "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["code"], "mint_failed");
+    assert_eq!(v["error"], "the access could not be created");
+    assert!(v["ref"].as_str().is_some_and(|r| !r.is_empty()));
+    let rec = stored(&mock, &format!("requests/{}", r.id));
+    assert_eq!(rec["status"], "pending");
+    assert_eq!(rec["approvals"], json!([]), "an approval was stored without its access");
+    assert!(mock.lock().unwrap().revoked.is_empty());
+    assert_eq!(
+        mock.lock().unwrap().resets,
+        0,
+        "without the setting, kubernetes/config is not written"
+    );
+    assert!(s.authorize(&r.id, "tok-1").await.is_none());
+    let health = minting(&base, &session).await;
+    let since = health["failing_since"].as_u64().expect("the fault is not remembered");
+    assert!(since >= before && since <= now());
+    assert!(health["last_failed"].as_u64().is_some_and(|last| last >= since));
+    assert_no_internals(&health.to_string());
+
+    // A refusal that concerns this one request says nothing about the next: it does not replace the fault.
+    mock.lock().unwrap().fail_mint = Some((400, REFUSED_NAMESPACE.into()));
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 500);
+    assert_eq!(fin.json::<Value>().await.unwrap()["code"], "mint_failed");
+    assert_eq!(minting(&base, &session).await["failing_since"], since);
+
+    // OpenBao itself unavailable is still that.
+    mock.lock().unwrap().fail_mint = Some((503, r#"{"errors":["Vault is sealed"]}"#.into()));
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 503);
+    assert_eq!(fin.json::<Value>().await.unwrap()["code"], "storage_unavailable");
+
+    mock.lock().unwrap().fail_mint = None;
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 200, "{}", fin.text().await.unwrap());
+    assert_eq!(fin.json::<Value>().await.unwrap()["status"], "approved");
+    assert!(
+        minting(&base, &session).await.is_null(),
+        "a mint succeeded, the fault is over"
+    );
+}
+
+/// A failed mint that may concern the one request alone says nothing about the next: it is answered, and
+/// not remembered. Neither is a wrong path, which is not "storage down" either.
+#[tokio::test]
+async fn only_a_refused_credential_is_remembered_as_a_fault_of_the_engine() {
+    let (s, mock) = setup().await;
+    let r = pending_request(&s, "read", "").await;
+    for (status, text) in [
+        (400, REFUSED_NAMESPACE),
+        // The engine passes on whatever the cluster answers, such as a namespace that does not exist.
+        (
+            500,
+            r#"{"errors":["1 error occurred:\n\t* namespaces \"x\" not found\n\n"]}"#,
+        ),
+        (403, r#"{"errors":["1 error occurred:\n\t* permission denied\n\n"]}"#),
+        (
+            404,
+            r#"{"errors":["no handler for route \"kubernetes/creds/vibegrant-read\". route entry not found."]}"#,
+        ),
+        // An answer without a lease or a token is no mint either.
+        (200, r#"{"data":{}}"#),
+    ] {
+        mock.lock().unwrap().fail_mint = Some((status, text.into()));
+        let e = s.approve(&r.id, "alice", r.grant.clone()).await.unwrap_err();
+        assert!(e.is::<crate::bao::MintFailed>(), "{status}: {e:#}");
+        assert!(s.engine_refused().is_none(), "{status}");
+    }
+    assert_eq!(stored(&mock, &format!("requests/{}", r.id))["status"], "pending");
+}
+
+/// With `VG_BAO_ENGINE_RESET`, a refused credential of the engine is met by one write to `kubernetes/config`
+/// without a value and one more try: the approval the person gave goes through.
+#[tokio::test]
+async fn with_the_setting_the_engine_reads_its_credential_again_and_the_mint_is_tried_once_more() {
+    let (s, mock) = setup_with(|st| st.bao_engine_reset = true).await;
+    let r = pending_request(&s, "read", "").await;
+    mock.lock().unwrap().fail_mint = Some((500, REFUSED_CREDENTIAL.into()));
+    s.approve(&r.id, "alice", r.grant.clone()).await.unwrap();
+    assert_eq!(mock.lock().unwrap().resets, 1);
+    assert_eq!(stored(&mock, &format!("requests/{}", r.id))["status"], "approved");
+    assert!(s.engine_refused().is_none());
+
+    // No other failure is a reason to write the engine's configuration.
+    let r = pending_request(&s, "read", "").await;
+    mock.lock().unwrap().fail_mint = Some((500, r#"{"errors":["namespaces \"x\" not found"]}"#.into()));
+    s.approve(&r.id, "alice", r.grant.clone()).await.unwrap_err();
+    assert_eq!(mock.lock().unwrap().resets, 1);
+    mock.lock().unwrap().fail_mint = None;
+    s.approve(&r.id, "alice", r.grant.clone()).await.unwrap();
+    assert_eq!(mock.lock().unwrap().resets, 1, "a mint that works needs no reset");
+
+    // The same for a grant that ends while the credential is refused: its lease is revoked in that sweep.
+    let key = format!("requests/{}", r.id);
+    let mut rec = s.request(&r.id).await.unwrap().unwrap();
+    rec.expires = Some(now() - 1);
+    s.bao.put(&key, &rec).await.unwrap();
+    mock.lock().unwrap().fail_revoke = true;
+    s.sweep().await.unwrap();
+    assert_eq!(mock.lock().unwrap().resets, 2);
+    assert_eq!(mock.lock().unwrap().revoked, ["kubernetes/creds/vibegrant-read/2"]);
+    assert!(s.engine_refused().is_none());
+}
+
+/// The setting without the line in vibegrant's policy, or a credential that a reset does not renew: the
+/// answer is the one without the setting, and there is one try, not a loop.
+#[tokio::test]
+async fn a_reset_that_does_not_help_leaves_the_answer_as_it_was() {
+    let (s, mock) = setup_with(|st| st.bao_engine_reset = true).await;
+    let r = pending_request(&s, "read", "").await;
+    mock.lock().unwrap().fail_mint = Some((500, REFUSED_CREDENTIAL.into()));
+    mock.lock().unwrap().reset_denied = true;
+    let e = s.approve(&r.id, "alice", r.grant.clone()).await.unwrap_err();
+    assert_eq!(
+        e.downcast_ref::<crate::bao::MintFailed>().unwrap().fault,
+        crate::bao::EngineFault::Credential
+    );
+    assert_eq!(mock.lock().unwrap().resets, 0);
+    assert!(s.engine_refused().is_some());
+    assert_eq!(stored(&mock, &format!("requests/{}", r.id))["status"], "pending");
+}
+
+/// OpenBao takes the mint and does not answer in time: that is not "storage down" and not "not created"
+/// either, since OpenBao may still create the access. Nothing is approved.
+#[tokio::test]
+async fn a_mint_that_openbao_does_not_answer_in_time_is_reported_as_that() {
+    let (s, mock) = setup().await;
+    let base = serve_app(&s).await;
+    let mut phone = Authenticator::new();
+    let session = enrol(&s, &base, "alice", &phone).await;
+    let r = pending_request(&s, "read", "").await;
+    mock.lock().unwrap().slow_mint = true;
+    let fin = approve_by_passkey(&base, &session, &mut phone, &r.id).await;
+    assert_eq!(fin.status(), 500);
+    let v: Value = fin.json().await.unwrap();
+    assert_eq!(v["code"], "mint_unanswered");
+    assert!(v["ref"].is_string());
+    assert_eq!(stored(&mock, &format!("requests/{}", r.id))["status"], "pending");
+    assert!(minting(&base, &session).await.is_null());
+}
+
+/// A grant ends by its time. If OpenBao could not remove the ServiceAccount and the binding then, its lease
+/// is still there: vibegrant asks until it is gone, and says meanwhile that the engine's credential was
+/// refused.
+#[tokio::test]
+async fn a_lease_openbao_could_not_end_is_revoked_once_it_can() {
+    let (s, mock) = setup().await;
+    let mut ended = vec![];
+    for _ in 0..2 {
+        let r = pending_request(&s, "read", "").await;
+        s.approve(&r.id, "alice", r.grant.clone()).await.unwrap();
+        let key = format!("requests/{}", r.id);
+        let mut rec = s.request(&r.id).await.unwrap().unwrap();
+        rec.expires = Some(now() - 1);
+        s.bao.put(&key, &rec).await.unwrap();
+        ended.push(key);
+    }
+    let other = pending_request(&s, "read", "").await;
+    s.approve(&other.id, "alice", other.grant.clone()).await.unwrap();
+
+    mock.lock().unwrap().fail_revoke = true;
+    s.sweep().await.unwrap();
+    for key in &ended {
+        assert_eq!(
+            stored(&mock, key)["status"],
+            "expired",
+            "the grant ends whatever OpenBao does"
+        );
+    }
+    assert!(mock.lock().unwrap().revoked.is_empty());
+    let (first, _) = s.engine_refused().expect("the refused credential is not remembered");
+    s.sweep().await.unwrap();
+    assert_eq!(
+        s.engine_refused().map(|(f, _)| f),
+        Some(first),
+        "still refused, since the same time"
+    );
+
+    // A lease that was not stuck says nothing about the engine: one that is gone answers with success too.
+    mock.lock().unwrap().fail_revoke = false;
+    s.revoke(&other.id, "alice").await.unwrap();
+    assert_eq!(mock.lock().unwrap().revoked, ["kubernetes/creds/vibegrant-read/3"]);
+    assert!(s.engine_refused().is_some());
+    mock.lock().unwrap().revoked.clear();
+
+    s.sweep().await.unwrap();
+    let mut revoked = mock.lock().unwrap().revoked.clone();
+    revoked.sort();
+    assert_eq!(
+        revoked,
+        ["kubernetes/creds/vibegrant-read/1", "kubernetes/creds/vibegrant-read/2"]
+    );
+    assert!(s.engine_refused().is_none());
+    // Done: the leases are not asked about again.
+    s.sweep().await.unwrap();
+    assert_eq!(mock.lock().unwrap().revoked.len(), 2);
+}
+
 /// F-17. The first sign-in step answers alike for a person without a passkey and for a name nobody has,
 /// and the same name gets the same credential IDs every time.
 #[tokio::test]

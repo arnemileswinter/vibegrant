@@ -43,6 +43,150 @@ impl std::fmt::Display for Conflict {
 
 impl std::error::Error for Conflict {}
 
+/// OpenBao answered, and not with success.
+#[derive(Debug)]
+pub struct Answered {
+    pub status: u16,
+    pub text: String,
+    method: String,
+    path: String,
+}
+
+impl std::fmt::Display for Answered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            status,
+            text,
+            method,
+            path,
+        } = self;
+        match reqwest::StatusCode::from_u16(*status) {
+            Ok(s) => write!(f, "OpenBao {method} {path}: {s}: {text}"),
+            Err(_) => write!(f, "OpenBao {method} {path}: {status}: {text}"),
+        }
+    }
+}
+
+impl std::error::Error for Answered {}
+
+/// OpenBao took the call and did not answer in time. What was asked for may still happen.
+#[derive(Debug)]
+pub struct Unanswered(String);
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
+/// Why OpenBao, reachable and answering, did not do what its Kubernetes engine was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineFault {
+    /// The API server refused the engine's own credential.
+    Credential,
+    /// The engine failed in another way.
+    Engine,
+    /// OpenBao refused the call: the role's limits, or no such role.
+    Refused,
+    /// vibegrant's own policy does not allow the call.
+    Denied,
+    /// OpenBao has no Kubernetes engine at the path.
+    Missing,
+    /// OpenBao did not answer in time; the engine may still be at work.
+    Unanswered,
+    /// The answer lacks what a mint must return.
+    Malformed,
+}
+
+impl EngineFault {
+    /// Whether the next call to the engine will fail the same way, whatever it asks for. Any other failure
+    /// of the engine may concern the one namespace or object that was asked for.
+    pub fn stands(self) -> bool {
+        self == Self::Credential
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Credential => {
+                "the API server refused the credential of OpenBao's Kubernetes engine. If kubernetes/config has \
+                 no service_account_jwt, the engine uses the token of OpenBao's pod and keeps the one it read \
+                 when it built its client; a write to kubernetes/config makes it read the current one, and \
+                 VG_BAO_ENGINE_RESET lets vibegrant do that write. If a service_account_jwt is set, it is no \
+                 longer valid. See the README, 'OpenBao'."
+            }
+            Self::Engine => "OpenBao's Kubernetes engine failed; its own text precedes this.",
+            Self::Refused => "OpenBao refused the call; its reason precedes this. The limits of the role decide.",
+            Self::Denied => "vibegrant's OpenBao policy does not allow this call.",
+            Self::Missing => "OpenBao has no Kubernetes engine at kubernetes/; vibegrant expects it at that path.",
+            Self::Unanswered => {
+                "OpenBao did not answer in time. If it created the access after all, nobody received it, and \
+                 it ends with its lease."
+            }
+            Self::Malformed => "OpenBao's answer is not that of its Kubernetes engine.",
+        }
+    }
+}
+
+impl std::fmt::Display for EngineFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Credential => "credential",
+            Self::Engine => "engine",
+            Self::Refused => "refused",
+            Self::Denied => "denied",
+            Self::Missing => "missing",
+            Self::Unanswered => "unanswered",
+            Self::Malformed => "malformed",
+        })
+    }
+}
+
+/// What an answer from OpenBao's Kubernetes engine means. `None`: OpenBao itself is not available (sealed,
+/// or a proxy in front of it answered), which is no fault of the engine.
+pub fn engine_fault(status: u16, text: &str) -> Option<EngineFault> {
+    match status {
+        502..=504 => None,
+        // The engine passes on the text of its Kubernetes client.
+        500 if text.contains("Unauthorized") => Some(EngineFault::Credential),
+        500..=599 => Some(EngineFault::Engine),
+        400 => Some(EngineFault::Refused),
+        403 => Some(EngineFault::Denied),
+        404 | 405 => Some(EngineFault::Missing),
+        _ => None,
+    }
+}
+
+/// OpenBao was reached, but vibegrant holds no minted access. For the log only.
+#[derive(Debug)]
+pub struct MintFailed {
+    pub fault: EngineFault,
+    text: String,
+}
+
+impl std::fmt::Display for MintFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.text.trim_end(), self.fault.hint())
+    }
+}
+
+impl std::error::Error for MintFailed {}
+
+/// The engine fault behind a failed revocation, if OpenBao answered with one. OpenBao answers 400 with the
+/// engine's text when the engine could not delete what a lease stands for.
+pub fn revoke_fault(e: &anyhow::Error) -> Option<EngineFault> {
+    let a = e.downcast_ref::<Answered>()?;
+    match a.status {
+        400 | 500 if a.text.contains("Unauthorized") => Some(EngineFault::Credential),
+        400 | 500 if a.text.contains("failed to revoke") => Some(EngineFault::Engine),
+        _ => None,
+    }
+}
+
+/// How long OpenBao may take to answer.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
 /// One path segment of an OpenBao URL. OpenBao decodes percent-encoding before it routes, so encoding is not
 /// enough: a segment that could change the path, or start a query or fragment, is refused outright.
 pub fn segment_ok(s: &str) -> bool {
@@ -65,7 +209,7 @@ fn segments(path: &str, what: &str) -> Result<Vec<String>> {
 
 impl Bao {
     pub fn new(s: &Settings) -> Result<Self> {
-        let mut b = reqwest::Client::builder().timeout(Duration::from_secs(30));
+        let mut b = reqwest::Client::builder().timeout(PATIENCE);
         if let Some(ca) = &s.bao_cacert {
             let pem = std::fs::read(ca).with_context(|| format!("reading {}", ca.display()))?;
             b = b.add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
@@ -164,10 +308,15 @@ impl Bao {
             req = req.json(&b);
         }
         // reqwest's own error text names the URL; the path is enough.
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| anyhow!("OpenBao {method} {path}: {}", e.without_url()))?;
+        let resp = req.send().await.map_err(|e| {
+            let unanswered = e.is_timeout() && !e.is_connect();
+            let text = format!("OpenBao {method} {path}: {}", e.without_url());
+            if unanswered {
+                Unanswered(text).into()
+            } else {
+                anyhow!(text)
+            }
+        })?;
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND && (method == Method::GET || method.as_str() == "LIST") {
             return Ok(None);
@@ -184,7 +333,13 @@ impl Bao {
         }
         if !status.is_success() {
             // OpenBao's errors name paths and reasons, never secrets. They go to the log, not to a client.
-            bail!("OpenBao {method} {path}: {status}: {text}");
+            return Err(Answered {
+                status: status.as_u16(),
+                text,
+                method: method.to_string(),
+                path,
+            }
+            .into());
         }
         Ok(Some(if text.is_empty() {
             Value::Null
@@ -269,7 +424,7 @@ impl Bao {
     }
 
     pub async fn mint(&self, role: &str, namespace: &str, cluster_wide: bool, ttl: Duration) -> Result<Minted> {
-        let v = self
+        let answer = self
             .call(
                 Method::POST,
                 self.url(["kubernetes", "creds", role])?,
@@ -279,13 +434,30 @@ impl Bao {
                     "ttl": format!("{}s", ttl.as_secs()),
                 })),
             )
-            .await?
-            .context("OpenBao minted nothing")?;
+            .await;
+        let failed = |fault, text: String| MintFailed { fault, text };
+        let v = match answer {
+            Ok(v) => v.unwrap_or(Value::Null),
+            Err(e) => {
+                let fault = match e.downcast_ref::<Answered>() {
+                    Some(a) => engine_fault(a.status, &a.text),
+                    None => e.is::<Unanswered>().then_some(EngineFault::Unanswered),
+                };
+                return Err(match fault {
+                    Some(fault) => failed(fault, format!("{e:#}")).into(),
+                    None => e,
+                });
+            }
+        };
+        let malformed = |what: &str| failed(EngineFault::Malformed, format!("OpenBao minted {what}"));
         Ok(Minted {
-            lease_id: v["lease_id"].as_str().context("no lease_id")?.to_owned(),
+            lease_id: v["lease_id"]
+                .as_str()
+                .ok_or_else(|| malformed("no lease_id"))?
+                .to_owned(),
             token: v["data"]["service_account_token"]
                 .as_str()
-                .context("no token")?
+                .ok_or_else(|| malformed("no token"))?
                 .to_owned(),
             service_account: v["data"]["service_account_name"]
                 .as_str()
@@ -293,6 +465,14 @@ impl Bao {
                 .to_owned(),
             lease_secs: v["lease_duration"].as_u64().filter(|s| *s > 0),
         })
+    }
+
+    /// Makes the Kubernetes engine build its client anew, and with it read the token of OpenBao's pod again.
+    /// The write names no value: OpenBao keeps every value of `kubernetes/config` that a write leaves out.
+    pub async fn reset_engine(&self) -> Result<()> {
+        self.call(Method::POST, self.url(["kubernetes", "config"])?, Some(json!({})))
+            .await?;
+        Ok(())
     }
 
     pub async fn revoke(&self, lease_id: &str) -> Result<()> {
@@ -364,5 +544,41 @@ mod tests {
         assert!(b.url(["kubernetes", "creds", "vibegrant-read/../../sys"]).is_err());
         assert!(bao("https://bao.example", "../other").is_err());
         assert!(bao("https://bao.example/?x=1", "vibegrant").is_err());
+    }
+
+    #[test]
+    fn an_answer_of_the_engine_is_told_apart_from_openbao_being_unavailable() {
+        let unauthorized = r#"{"errors":["1 error occurred:\n\t* failed to create RoleBinding/ClusterRoleBinding 'x' for y: Unauthorized\n\n"]}"#;
+        assert_eq!(engine_fault(500, unauthorized), Some(EngineFault::Credential));
+        assert_eq!(
+            engine_fault(500, r#"{"errors":["namespaces \"shop\" not found"]}"#),
+            Some(EngineFault::Engine)
+        );
+        assert_eq!(engine_fault(400, unauthorized), Some(EngineFault::Refused));
+        assert_eq!(engine_fault(403, "permission denied"), Some(EngineFault::Denied));
+        assert_eq!(engine_fault(404, "no handler for route"), Some(EngineFault::Missing));
+        for unavailable in [502, 503, 504] {
+            assert_eq!(engine_fault(unavailable, unauthorized), None, "{unavailable}");
+        }
+        // Only a fault that does not depend on what was asked stands for the next call too.
+        use EngineFault::*;
+        assert!(Credential.stands());
+        for f in [Engine, Refused, Denied, Missing, Unanswered, Malformed] {
+            assert!(!f.stands(), "{f}");
+        }
+    }
+
+    #[test]
+    fn an_answered_error_reads_in_the_log_as_before() {
+        let e = Answered {
+            status: 500,
+            text: "x".into(),
+            method: "POST".into(),
+            path: "/v1/kubernetes/creds/r".into(),
+        };
+        assert_eq!(
+            e.to_string(),
+            "OpenBao POST /v1/kubernetes/creds/r: 500 Internal Server Error: x"
+        );
     }
 }

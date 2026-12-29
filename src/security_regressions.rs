@@ -29,6 +29,15 @@ pub(crate) struct Mock {
     pub(crate) down: bool,
     pub(crate) fail_put_of: Option<String>,
     pub(crate) fail_revoke: bool,
+    /// The status and body the Kubernetes engine answers a mint with, instead of minting.
+    pub(crate) fail_mint: Option<(u16, String)>,
+    /// The mint is answered later than vibegrant waits.
+    pub(crate) slow_mint: bool,
+    /// Writes to `kubernetes/config` that were taken. Each ends `fail_mint` and `fail_revoke`, as a refused
+    /// credential ends when the engine reads the current one.
+    pub(crate) resets: usize,
+    /// vibegrant's policy does not allow that write.
+    pub(crate) reset_denied: bool,
     pub(crate) slow_put_of: Option<String>,
 }
 
@@ -48,10 +57,15 @@ async fn bao(AxState(m): AxState<Shared0>, method: Method, uri: Uri, body: Bytes
         if g.down {
             return (StatusCode::SERVICE_UNAVAILABLE, r#"{"errors":["sealed"]}"#).into_response();
         }
-        matches!((&g.slow_put_of, path.strip_prefix(DATA)), (Some(k), Some(p)) if k == p && method == Method::POST)
+        if g.slow_mint && path.starts_with("/v1/kubernetes/creds/") {
+            Some(Duration::from_millis(2500))
+        } else {
+            matches!((&g.slow_put_of, path.strip_prefix(DATA)), (Some(k), Some(p)) if k == p && method == Method::POST)
+                .then_some(Duration::from_millis(400))
+        }
     };
-    if slow {
-        tokio::time::sleep(Duration::from_millis(400)).await;
+    if let Some(slow) = slow {
+        tokio::time::sleep(slow).await;
     }
     let mut g = m.lock().unwrap();
     if let Some(key) = path.strip_prefix(DATA) {
@@ -108,7 +122,25 @@ async fn bao(AxState(m): AxState<Shared0>, method: Method, uri: Uri, body: Bytes
             _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
         };
     }
+    if path == "/v1/kubernetes/config" {
+        if g.reset_denied {
+            return (
+                StatusCode::FORBIDDEN,
+                r#"{"errors":["1 error occurred:\n\t* permission denied\n\n"]}"#,
+            )
+                .into_response();
+        }
+        // The policy the README gives for this write denies every parameter.
+        assert_eq!((method.as_str(), &body[..]), ("POST", &b"{}"[..]));
+        g.resets += 1;
+        g.fail_mint = None;
+        g.fail_revoke = false;
+        return StatusCode::NO_CONTENT.into_response();
+    }
     if let Some(role) = path.strip_prefix("/v1/kubernetes/creds/") {
+        if let Some((status, text)) = g.fail_mint.clone() {
+            return (StatusCode::from_u16(status).unwrap(), text).into_response();
+        }
         let req: Value = serde_json::from_slice(&body).unwrap();
         g.mints.push(req);
         let n = g.mints.len();
@@ -120,9 +152,10 @@ async fn bao(AxState(m): AxState<Shared0>, method: Method, uri: Uri, body: Bytes
     }
     if path == "/v1/sys/leases/revoke" {
         if g.fail_revoke {
+            // As OpenBao answers when the cluster refuses the credential of its Kubernetes engine.
             return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"errors":["kubernetes unreachable"]}"#,
+                StatusCode::BAD_REQUEST,
+                r#"{"errors":["failed to revoke entry: resp: (*logical.Response)(nil) err: 1 error occurred:\n\t* failed to delete ServiceAccount 'vibegrant/v-x': Unauthorized\n\n"]}"#,
             )
                 .into_response();
         }
@@ -182,6 +215,7 @@ pub(crate) async fn setup_with(change: impl FnOnce(&mut Settings)) -> (Shared, S
         bao_token: Some("test".into()),
         bao_kv_mount: "kv".into(),
         bao_kv_prefix: "vibegrant".into(),
+        bao_engine_reset: false,
         kube_api: "https://kubernetes.invalid".into(),
         kube_ca: "/nonexistent".into(),
         sa_token: "/nonexistent".into(),

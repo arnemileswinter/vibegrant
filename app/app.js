@@ -394,6 +394,7 @@
     me: () => call("me"),
     requests: () => call("requests"),
     links: () => call("links"),
+    health: () => call("health"),
     loginStart: (person) => call("login/start", { person }),
     loginFinish: (ceremony2, credential) => call("login/finish", { ceremony: ceremony2, credential }),
     enrolStart: (person, code) => call("enrol/start", { person, code }),
@@ -450,6 +451,8 @@
     conflict: (u3) => ({ text: `This changed while you were confirming. ${u3} Look at it again and decide.`, gone: true }),
     rate_limited: (u3, e3) => ({ text: `Too many tries. ${u3} Wait ${e3 instanceof ApiError && e3.retryAfter ? `${e3.retryAfter} seconds` : "a minute"}, then try again.` }),
     storage_unavailable: (u3) => ({ text: `vibegrant cannot reach its storage (OpenBao), which keeps the requests and hands out access. ${u3} Try again in a minute. If it keeps failing, tell your administrator.`, down: "storage" }),
+    mint_failed: (u3) => ({ text: `vibegrant reached OpenBao, but OpenBao did not create the access in the cluster. ${u3} Trying again is unlikely to help. Give your administrator the reference below.` }),
+    mint_unanswered: (u3) => ({ text: `vibegrant reached OpenBao, but OpenBao did not say in time whether it created the access in the cluster. ${u3} If it was created after all, nobody received it, and it ends by itself. You can try again. If it keeps failing, give your administrator the reference below.` }),
     unknown: (u3, e3) => ({ text: `vibegrant refused this${e3 instanceof ApiError && e3.status ? ` (code ${e3.status})` : ""}. ${u3} Try again. If it keeps failing, show the technical detail to your administrator.` })
   };
   var msg = (e3) => String(e3?.message || "");
@@ -558,6 +561,8 @@
     requests: [],
     links: [],
     loaded: false,
+    /** Set when the server's last try to create or remove access was refused by the cluster. */
+    minting: null,
     view: "",
     target: null,
     access: null,
@@ -913,12 +918,13 @@
     }, 500);
     inflight++;
     try {
-      const [rs, ls] = await Promise.all([server.requests(), server.links()]);
+      const [rs, ls, health] = await Promise.all([server.requests(), server.links(), server.health().catch(() => null)]);
       if (!S2.me || seq < S2.applied) return;
       S2.applied = seq;
       S2.requests = rs;
       S2.links = ls;
       S2.loaded = true;
+      if (health) S2.minting = health.minting || null;
       for (const map of [O2, LO]) {
         for (const [id, o4] of map) {
           if (o4.wait) {
@@ -1098,6 +1104,7 @@
       loaded: false,
       requests: [],
       links: [],
+      minting: null,
       issued: /* @__PURE__ */ new Map(),
       access: null,
       target: null,
@@ -1193,7 +1200,7 @@
         u3.note = { kind: "err", lead: "Not approved.", code: "conflict", raw: String(e3.message || ""), text: `This request changed while you were confirming. ${what} Nothing was approved. Look at it again and decide.` };
       }
       emit();
-      if (u3.note.gone || u3.note.down) refresh();
+      if (u3.note.gone || u3.note.down || u3.note.code === "mint_failed" || u3.note.code === "mint_unanswered") refresh();
     }
   }
   async function settle(id, what, closeToo = "") {
@@ -2957,6 +2964,14 @@
         ] })
       ] }),
       moreOpen(u3) && /* @__PURE__ */ a3(Details, { r: r3, u: u3, kind: kind2, sel }),
+      kind2 === "ask" && S2.minting && /* @__PURE__ */ a3("p", { class: "fail-line", id: "m-" + id, role: "status", children: [
+        /* @__PURE__ */ a3("strong", { children: [
+          "Creating access last failed ",
+          /* @__PURE__ */ a3(Ago, { t: S2.minting.last_failed || S2.minting.failing_since }),
+          ". "
+        ] }),
+        "The cluster did not accept OpenBao's sign-in. Approving tries again: it works if your administrator has repaired that since, and fails again if not."
+      ] }),
       /* @__PURE__ */ a3(FailLine, { note: u3.note }),
       kind2 === "ask" && u3.note && u3.note.where !== "minor" && /* @__PURE__ */ a3(NoteBox, { class: "note said", role: "alert", note: u3.note }),
       /* @__PURE__ */ a3(Said, { u: u3 }),

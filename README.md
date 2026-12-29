@@ -34,6 +34,7 @@ provenance attestation (`gh attestation verify oci://ghcr.io/arnemileswinter/vib
 | `VG_BAO_AUTH_ROLE` | `vibegrant` | Role of OpenBao's `auth/kubernetes` |
 | `VG_BAO_TOKEN` | none | A fixed OpenBao token instead of the Kubernetes login; for development |
 | `VG_BAO_KV_MOUNT`, `VG_BAO_KV_PREFIX` | `kv`, `vibegrant` | Where vibegrant keeps its state (KV v2) |
+| `VG_BAO_ENGINE_RESET` | `false` | `true`: when the cluster refuses the credential of OpenBao's Kubernetes engine, vibegrant has the engine read it again and tries once more. Needs one more rule in vibegrant's policy; see "When the cluster refuses the engine's credential" |
 | `VG_KUBE_API` | `https://kubernetes.default.svc` | API server the proxy forwards to |
 | `VG_KUBE_CA` | in-cluster CA | Its CA |
 | `VG_GRANT_NAMESPACE` | `vibegrant` | Namespace of the ServiceAccounts of cluster-wide grants |
@@ -127,6 +128,140 @@ bao write vibegrant-kv/config max_versions=1      # then VG_BAO_KV_MOUNT=vibegra
 ```
 
 A TTL is at least 10 minutes, in whole seconds: Kubernetes issues no shorter token.
+
+With only `kubernetes_host` set, the engine acts as OpenBao's own ServiceAccount, with the token and the CA
+that are mounted into OpenBao's pod. That ServiceAccount needs the rights to create and delete what a grant
+is made of, and no more: ServiceAccounts and their tokens only in the namespaces where grants live, and
+`bind` only on the ClusterRoles that entitlements grant. For the role above (here for an OpenBao installed as
+`openbao` in the namespace `openbao`):
+
+```yaml
+# In VG_GRANT_NAMESPACE, where the ServiceAccounts of cluster-wide grants live.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: openbao-kubernetes-engine
+  namespace: vibegrant
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: openbao-kubernetes-engine
+  namespace: vibegrant
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: openbao-kubernetes-engine
+subjects:
+  - kind: ServiceAccount
+    name: openbao
+    namespace: openbao
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: openbao-kubernetes-engine
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    verbs: ["create", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["view"]
+    verbs: ["bind"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: openbao-kubernetes-engine
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: openbao-kubernetes-engine
+subjects:
+  - kind: ServiceAccount
+    name: openbao
+    namespace: openbao
+```
+
+An entitlement that is not `cluster_wide` needs the same Role and RoleBinding in each namespace it names, with
+one more rule there: `create` and `delete` on `rolebindings`. With `namespaces = ["*"]` those rules have to be
+in the ClusterRole, and OpenBao can then create a token for any ServiceAccount in the cluster. `delete` on
+ClusterRoleBindings cannot be limited to the engine's own: their names are generated.
+
+#### When the cluster refuses the engine's credential
+
+OpenBao's Kubernetes engine (up to 2.7.4, [openbao/openbao#4465](https://github.com/openbao/openbao/issues/4465))
+builds its Kubernetes client once and keeps the ServiceAccount token it read then. The kubelet replaces the
+token in the pod after 80 % of its life; the engine does not take up the new one. Once the API server no longer
+accepts the old token, it answers the engine with `Unauthorized`, and OpenBao can neither create access nor
+delete what it created. When that is depends on the cluster:
+
+- A kube-apiserver with its default `--service-account-extend-token-expiration=true` accepts the tokens of
+  pods for up to a year, so it shows late or never.
+- A cluster that enforces the expiry of ServiceAccount tokens (that flag set to `false`, or an API server
+  that has no such extension) refuses the token when it ends: at most an hour after the engine built its
+  client where pod tokens live an hour, and as early as 12 minutes after.
+
+How it shows:
+
+- The app says that OpenBao did not create the access, with a reference. Nothing is approved. Until creating
+  access has worked again, every waiting request says when it last failed.
+- vibegrant's log has the reference with the line "the access could not be created" and says that the
+  engine's credential was refused; the event is `mint_failed` with `fault=credential`.
+- OpenBao's audit log shows the answer 500 to `kubernetes/creds/<role>`, with `Unauthorized` in its text.
+
+A write to `kubernetes/config` makes the engine build a new client with the token that is in the pod now.
+OpenBao keeps every value that a write leaves out, so a write without values changes nothing else:
+
+```sh
+bao write -f kubernetes/config
+```
+
+That holds until the token read then ends. To run unattended there are three ways. None is in force unless
+you choose it:
+
+- **vibegrant does that write when it is needed.** With `VG_BAO_ENGINE_RESET=true`, a mint or a revocation
+  that fails because the engine's credential was refused is followed by one write to `kubernetes/config`
+  without values and one more try; the event is `engine_reset`. The approval that met the failure goes
+  through. vibegrant's policy needs one more rule, which allows that write and no parameter with it, so
+  vibegrant can neither point the engine at another API server nor give it another credential, and cannot
+  read or delete the configuration:
+
+  ```hcl
+  path "kubernetes/config" {
+    capabilities = ["update"]
+    denied_parameters = { "*" = [] }
+  }
+  ```
+
+  Cost: vibegrant's policy reaches a second path of the engine.
+- **A job of its own does that write on a timer**, more often than a fifth of a pod token's life (every
+  5 minutes where tokens live an hour). It needs an OpenBao identity of its own with only the rule above.
+  vibegrant's policy stays as it is. Cost: one more identity and one more thing that can stop, and a failure
+  shows only after it stopped.
+- **A fixed `service_account_jwt` in `kubernetes/config`.** Cost: a long-lived credential that can create
+  ClusterRoleBindings, kept in OpenBao's storage, and to be replaced by hand.
+
+An OpenBao whose engine takes up the replaced token needs none of them. No released version does.
+
+Grants still end on time while the engine's credential is refused: the proxy stops serving them, and the
+token ends by itself. What stays behind is the ServiceAccount and its binding, until OpenBao can delete them.
+vibegrant asks OpenBao to revoke the lease of every grant that ends, and keeps asking each minute while that
+fails (until vibegrant restarts; OpenBao retries on its own as well). To see what is left:
+
+```sh
+bao list sys/leases/lookup/kubernetes/creds/vibegrant-read     # leases that have not ended
+kubectl get serviceaccounts,rolebindings -A | grep '/v-'       # what the engine created
+kubectl get clusterrolebindings | grep '^v-'
+```
 
 ### Enrolling a person
 

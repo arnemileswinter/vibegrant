@@ -246,6 +246,11 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
       )}
       <div class="tk-more tk-more2"><MoreBtnOnly id={id} u={u} /><Btn class="quiet signs-btn" aria-haspopup="dialog" aria-label="What the signs mean" onClick={() => openLegend(false)} data-k="signs"><Icon name="eye" />Signs</Btn></div>
       {moreOpen(u) && <Details r={r} u={u} kind={kind} sel={sel} />}
+      {kind === "ask" && S.minting && (
+        <p class="fail-line" id={"m-" + id} role="status">
+          <strong>Creating access last failed <Ago t={S.minting.last_failed || S.minting.failing_since} />. </strong>The cluster did not accept OpenBao's sign-in. Approving tries again: it works if your administrator has repaired that since, and fails again if not.
+        </p>
+      )}
       <FailLine note={u.note} />
       {kind === "ask" && u.note && u.note.where !== "minor" && <NoteBox class="note said" role="alert" note={u.note} />}
       <Said u={u} />
