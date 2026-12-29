@@ -217,6 +217,11 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
       )}
       <MoreBtn id={id} u={u} isLink={false} />
       {u.more && <Details r={r} u={u} kind={kind} sel={sel} />}
+      {kind === "ask" && S.minting && (
+        <p class="fail-line" id={"m-" + id} role="status">
+          <strong>New access cannot be created at the moment. </strong>It first failed <Ago t={S.minting.failing_since} />. Approving will probably fail until your administrator has repaired OpenBao's Kubernetes engine.
+        </p>
+      )}
       <FailLine note={u.note} />
       {kind === "ask" && u.note && u.note.where !== "minor" && <NoteBox class="note said" role="alert" note={u.note} />}
       <Said u={u} />

@@ -15,15 +15,17 @@ import type { View } from "./state";
 
 /**
  * The state sign in the masthead explains itself: a dot and a word. Up to date (the lists are current and update by
- * themselves), Updating, Updated, or what is wrong (Offline, No server, No storage). It is also the update control.
+ * themselves), Updating, Updated, or what is wrong (Offline, No server, No storage; No new access while the lists are
+ * current but creating access fails). It is also the update control.
  */
 function Sync() {
   const state = S.sync, down = DOWN[(S.stale && S.stale.down) || "other"];
+  const upToDate = S.minting ? "No new access" : "Up to date";
   return (
     <button type="button" class={"sync" + (state === "done" ? " is-fresh" : "")} id="sync" data-state={state === "done" ? "live" : state} hidden={S.phase !== "app"} aria-busy={state === "busy" ? "true" : undefined}
-      aria-label={state === "busy" ? "Updating the lists" : state === "stale" ? `${down[1]} The lists are old. Update now` : "Up to date: everything here updates by itself. Update now"}
+      aria-label={state === "busy" ? "Updating the lists" : state === "stale" ? `${down[1]} The lists are old. Update now` : S.minting ? "The lists are up to date, but new access cannot be created at the moment. Update now" : "Up to date: everything here updates by itself. Update now"}
       onClick={() => refresh({ manual: true })}>
-      <span class="sync-dot" aria-hidden="true" /><span id="sync-text">{state === "busy" ? "Updating" : state === "done" ? "Updated" : state === "stale" ? down[0] : "Up to date"}</span>
+      <span class="sync-dot" aria-hidden="true" /><span id="sync-text">{state === "busy" ? "Updating" : state === "done" ? "Updated" : state === "stale" ? down[0] : upToDate}</span>
     </button>
   );
 }

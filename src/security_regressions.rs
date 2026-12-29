@@ -29,6 +29,8 @@ pub(crate) struct Mock {
     pub(crate) down: bool,
     pub(crate) fail_put_of: Option<String>,
     pub(crate) fail_revoke: bool,
+    /// The status and body the Kubernetes engine answers a mint with, instead of minting.
+    pub(crate) fail_mint: Option<(u16, String)>,
     pub(crate) slow_put_of: Option<String>,
 }
 
@@ -109,6 +111,9 @@ async fn bao(AxState(m): AxState<Shared0>, method: Method, uri: Uri, body: Bytes
         };
     }
     if let Some(role) = path.strip_prefix("/v1/kubernetes/creds/") {
+        if let Some((status, text)) = g.fail_mint.clone() {
+            return (StatusCode::from_u16(status).unwrap(), text).into_response();
+        }
         let req: Value = serde_json::from_slice(&body).unwrap();
         g.mints.push(req);
         let n = g.mints.len();
@@ -120,9 +125,10 @@ async fn bao(AxState(m): AxState<Shared0>, method: Method, uri: Uri, body: Bytes
     }
     if path == "/v1/sys/leases/revoke" {
         if g.fail_revoke {
+            // As OpenBao answers when the engine could not delete what the lease stands for.
             return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                r#"{"errors":["kubernetes unreachable"]}"#,
+                StatusCode::BAD_REQUEST,
+                r#"{"errors":["failed to revoke entry: resp: (*logical.Response)(nil) err: kubernetes unreachable"]}"#,
             )
                 .into_response();
         }

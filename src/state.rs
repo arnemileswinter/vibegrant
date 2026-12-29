@@ -17,7 +17,7 @@ use webauthn_rs::{
 };
 
 use crate::{
-    bao::{Bao, Conflict, Minted},
+    bao::{self, Bao, Conflict, EngineFault, MintFailed, Minted},
     config::{Catalogue, Settings},
     guard::Limits,
     model::*,
@@ -151,11 +151,21 @@ pub struct State {
     unrecorded: Mutex<HashMap<String, String>>,
     /// Leases minted for a grant that could not be recorded, and whose revocation failed as well.
     orphans: Mutex<Vec<String>>,
+    /// Whether OpenBao's Kubernetes engine failed when it was last used. In memory, of this instance.
+    engine: std::sync::Mutex<Engine>,
     /// Rate limits for the routes that need no sign-in.
     pub limits: Limits,
 }
 
 pub type Shared = Arc<State>;
+
+#[derive(Default)]
+struct Engine {
+    /// Since when it fails, and how.
+    failing: Option<(u64, EngineFault)>,
+    /// Leases it could not revoke. When one of them is revoked after all, it works again.
+    stuck: HashSet<String>,
+}
 
 /// One line per event, JSON, for the log store.
 macro_rules! event {
@@ -239,6 +249,7 @@ impl State {
             decide: Mutex::new(()),
             unrecorded: Mutex::new(HashMap::new()),
             orphans: Mutex::new(vec![]),
+            engine: Default::default(),
         });
         s.reload_live().await?;
         Ok(s)
@@ -270,6 +281,49 @@ impl State {
                 true
             }
             None => false,
+        }
+    }
+
+    // ---- OpenBao's Kubernetes engine
+
+    /// Since when the engine fails (Unix time), if its last use failed.
+    pub fn engine_failing_since(&self) -> Option<u64> {
+        self.engine
+            .lock()
+            .expect("engine state")
+            .failing
+            .map(|(since, _)| since)
+    }
+
+    fn engine_failed(&self, fault: EngineFault, lease: Option<&str>) {
+        if !fault.stands() {
+            return;
+        }
+        let mut e = self.engine.lock().expect("engine state");
+        e.failing.get_or_insert((now(), fault));
+        e.stuck.extend(lease.map(str::to_owned));
+    }
+
+    fn engine_worked(&self) {
+        *self.engine.lock().expect("engine state") = Engine::default();
+    }
+
+    /// Revokes a lease, and notes what the answer says about the engine.
+    async fn revoke_lease(&self, lease: &str) -> Result<()> {
+        match self.bao.revoke(lease).await {
+            Ok(()) => {
+                // An answer for a lease that is already gone says nothing about the engine.
+                if self.engine.lock().expect("engine state").stuck.contains(lease) {
+                    self.engine_worked();
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(fault) = bao::revoke_fault(&e) {
+                    self.engine_failed(fault, Some(lease));
+                }
+                Err(e)
+            }
         }
     }
 
@@ -820,7 +874,24 @@ impl State {
                 r.grant.namespace.clone()
             };
             let ttl = Duration::from_secs(r.grant.ttl_secs);
-            let m = self.bao.mint(&e.role, &ns, e.cluster_wide, ttl).await?;
+            let m = match self.bao.mint(&e.role, &ns, e.cluster_wide, ttl).await {
+                Ok(m) => m,
+                Err(err) => {
+                    if let Some(f) = err.downcast_ref::<MintFailed>() {
+                        self.engine_failed(f.fault, None);
+                        event!(
+                            "mint_failed",
+                            request = id,
+                            person = by,
+                            entitlement = r.grant.entitlement,
+                            role = e.role,
+                            fault = f.fault
+                        );
+                    }
+                    return Err(err);
+                }
+            };
+            self.engine_worked();
             // From here on a lease exists. It ends up in the stored record, or it is revoked.
             let server = format!("{}/k8s/{}", self.settings.origin(), r.id);
             let cluster = self.settings.public_url.host_str().unwrap_or("cluster").to_owned();
@@ -866,7 +937,7 @@ impl State {
 
     /// Revokes a lease that no record names. If OpenBao refuses now, the sweep tries again.
     async fn drop_lease(&self, lease: &str) {
-        if let Err(e) = self.bao.revoke(lease).await {
+        if let Err(e) = self.revoke_lease(lease).await {
             error!(lease, error = %e, "a minted lease was not recorded and could not be revoked yet");
             self.orphans.lock().await.push(lease.to_owned());
         }
@@ -965,7 +1036,7 @@ impl State {
     /// From `revoking` to `revoked`: the lease in OpenBao, then the record. The caller holds `decide`.
     async fn finish_revocation(&self, mut r: Request, version: u64) -> Result<()> {
         if let Some(lease) = &r.lease_id {
-            self.bao.revoke(lease).await?;
+            self.revoke_lease(lease).await?;
         }
         r.status = Status::Revoked;
         r.sealed = None;
@@ -1036,7 +1107,7 @@ impl State {
         }
         let orphans: Vec<String> = std::mem::take(&mut *self.orphans.lock().await);
         for lease in orphans {
-            if let Err(e) = self.bao.revoke(&lease).await {
+            if let Err(e) = self.revoke_lease(&lease).await {
                 warn!(lease, error = %format!("{e:#}"), "an unrecorded lease is still not revoked");
                 self.orphans.lock().await.push(lease);
             }

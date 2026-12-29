@@ -48,10 +48,12 @@ export async function refresh({ manual = false, poll = false } = {}): Promise<vo
   const slow = manual ? 0 : window.setTimeout(() => { if (S.me && !S.stale) setSync("busy"); }, 500);
   inflight++;
   try {
-    const [rs, ls] = await Promise.all([server.requests(), server.links()]);
+    // the lists do not depend on the health answer: without one, what was known stays
+    const [rs, ls, health] = await Promise.all([server.requests(), server.links(), server.health().catch(() => null)]);
     if (!S.me || seq < S.applied) return;
     S.applied = seq;
     S.requests = rs; S.links = ls; S.loaded = true;
+    if (health) S.minting = health.minting || null;
     for (const map of [O, LO]) {
       for (const [id, o] of map) {
         if (o.wait) { const cur = rs.find((r) => r.id === id); if (!cur || cur.status !== "approved") map.delete(id); continue; }
@@ -186,7 +188,7 @@ export function leave(flash: string): void {
   cancelCeremony();
   clearTimeout(pollTimer);
   Object.assign(S, {
-    me: null, loaded: false, requests: [], links: [], issued: new Map(), access: null, target: null, stage: null, follow: null, prefill: null, knownAsks: null, bumped: false,
+    me: null, loaded: false, requests: [], links: [], minting: null, issued: new Map(), access: null, target: null, stage: null, follow: null, prefill: null, knownAsks: null, bumped: false,
     stepsSeen: false, stepsOpen: false, linkOnly: false, stale: null, firstPaint: true, from: null, making: null, makeNote: null, legend: null, say: "",
     lists: { need: [], mine: [], live: [], past: [], ready: [], unused: [] }, push: { state: "checking" }, view: "", phase: "signin",
   });
@@ -262,7 +264,7 @@ export async function approve(id: string): Promise<void> {
       u.note = { kind: "err", lead: "Not approved.", code: "conflict", raw: String((e as Error).message || ""), text: `This request changed while you were confirming. ${what} Nothing was approved. Look at it again and decide.` };
     }
     emit();
-    if (u.note.gone || u.note.down) refresh();
+    if (u.note.gone || u.note.down || u.note.code === "mint_failed") refresh();
   }
 }
 /** Deny and stop (revoke): the result shows at once; if the server refuses, the request comes back with the reason. */
