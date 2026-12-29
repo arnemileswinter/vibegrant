@@ -9,8 +9,10 @@ Kubernetes access for agents, approved by a person on their phone and minted by 
 4. OpenBao's Kubernetes secrets engine mints a ServiceAccount token. The agent receives a kubeconfig encrypted
    to its own key and runs plain `kubectl` through vibegrant's proxy, so the API server stays private.
 
-Without a valid link no public path answers. Grants expire on their own and can be revoked from the app at
-once. Design: [docs/design.md](docs/design.md).
+Without a valid link no path for agents answers. The one other thing on the public name is the app for the
+people who approve: its sign-in page is at `/app`, and the bare address leads there (with `VG_APP_LISTEN` the
+app has a listener of its own, and the public one answers nothing without a link). Grants expire on their own
+and can be revoked from the app at once. Design: [docs/design.md](docs/design.md).
 
 ## Run
 
@@ -24,7 +26,7 @@ provenance attestation (`gh attestation verify oci://ghcr.io/arnemileswinter/vib
 |---|---|---|
 | `VG_PUBLIC_URL` | required | Public origin, e.g. `https://grant.example.org`; also the passkey relying party |
 | `VG_LISTEN` | `0.0.0.0:8443` | Listen address |
-| `VG_APP_LISTEN` | none | A second listen address for the app (`/app`). When set, the app is served only there and not on `VG_LISTEN`, so it can stay on a private network. It uses the same TLS mode and certificate; people must still open it under the public name (the passkeys' relying party), for example through split DNS |
+| `VG_APP_LISTEN` | none | A second listen address for the app (`/app`). When set, the app is served only there and not on `VG_LISTEN`, so it can stay on a private network. `VG_LISTEN` then answers nothing without a link, its root included. It uses the same TLS mode and certificate; people must still open it under the public name (the passkeys' relying party), for example through split DNS |
 | `VG_TLS` | `acme` | `acme`, or `off` for plain HTTP behind a terminating proxy |
 | `VG_ACME_PRODUCTION` | `true` | `false` uses Let's Encrypt staging |
 | `VG_BAO_ADDR` | required | OpenBao address |
@@ -128,8 +130,8 @@ A TTL is at least 10 minutes, in whole seconds: Kubernetes issues no shorter tok
 
 ### Enrolling a person
 
-An administrator writes a one-time code; the person opens `<public URL>/app`, enters name and code and
-registers a passkey, then turns on notifications (on iOS after adding the app to the home screen).
+An administrator writes a one-time code; the person opens the public URL (it leads to `/app`), enters name and
+code and registers a passkey, then turns on notifications (on iOS after adding the app to the home screen).
 
 ```sh
 code=$(openssl rand -hex 8); echo "$code"

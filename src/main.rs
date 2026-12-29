@@ -179,6 +179,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_bare_address_leads_to_the_app() {
+        let (base, http) = serve("https://grant.example.org/vibegrant").await;
+        for at in ["/", "/vibegrant", "/vibegrant/", "/app", "/vibegrant/app"] {
+            let r = http.get(format!("{base}{at}")).send().await.unwrap();
+            assert_eq!(r.status(), 307, "{at}");
+            assert_eq!(r.headers()["location"], "/vibegrant/app/", "{at}");
+        }
+        let (base, http) = serve("https://grant.example.org").await;
+        let r = http.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(r.status(), 307);
+        assert_eq!(r.headers()["location"], "/app/");
+        // any other unknown path stays without an answer
+        assert_eq!(http.get(format!("{base}/admin")).send().await.unwrap().status(), 404);
+    }
+
+    #[tokio::test]
     async fn a_public_path_is_answered_with_and_without_it() {
         let (base, http) = serve("https://grant.example.org/vibegrant").await;
         for prefix in ["", "/vibegrant"] {

@@ -15,7 +15,9 @@ export interface Req {
   namespace: string; ttl_seconds: number; reason: string; key_fingerprint: string;
   approvals: string[]; approval_times: number[]; quorum: number | null; approvers: string[]; approved_by_me: boolean;
   expires: number | null; delivered: boolean; service_account: string | null;
-  denied_by: string | null; denied_reason?: string | null; revoked_by?: string | null; revoked_at?: number | null;
+  denied_by: string | null; denied_reason?: string | null; denied_at?: number | null; revoked_by?: string | null; revoked_at?: number | null;
+  /** How long the agent asked for, where the server keeps it: an approver can shorten `ttl_seconds`. */
+  asked_ttl_seconds?: number | null;
   /** Set by the app: an optimistic patch is on it and the server has not answered yet. */
   _opt?: boolean;
 }
@@ -23,6 +25,8 @@ export interface Req {
 export interface Link {
   id: string; created_by: string; created: number; expires: number; entitlements: string[];
   max_requests: number; used: number; usable: boolean; revoked: boolean;
+  /** Who closed the link and when, where the server keeps it. */
+  revoked_by?: string | null; revoked_at?: number | null;
   _opt?: boolean; _closed?: boolean;
 }
 export interface PushDevice { id: string; service: string | null; added: number }
@@ -51,9 +55,14 @@ export const MARKS: Record<string, string> = {
   exec: "runs commands inside running apps",
   writes: "changes and deletes things",
 };
+/** The same marks in two plain words, for the sign itself: a person who does not know Kubernetes reads these. */
+export const MARK_SHORT: Record<string, string> = { admin: "full rights", secrets: "reads secrets", node: "reaches servers", exec: "runs commands", writes: "changes things" };
+export const markShort = (x: string): string => MARK_SHORT[x] || clean(x);
 export const markMeans = (x: string): string => MARKS[x] || "a risk that your administrator marked";
+/** Not shown as a level. It orders the kinds (the dangerous ones last), keeps them out of the one-press link, and
+ *  puts the red surface on an access that has one of the HIGH marks. */
 export const riskOf = (marks: string[] | null | undefined): Risk => { const m = marks || []; return m.some((x) => HIGH.includes(x)) ? "high" : m.length ? "raised" : "none"; };
-export const riskWords = (marks: string[] | null | undefined): string => { const m = marks || []; return !m.length ? "no risk marks" : `${riskOf(m) === "high" ? "high risk" : "risk"}: ${m.join(", ")}`; };
+export const riskWords = (marks: string[] | null | undefined): string => { const m = marks || []; return !m.length ? "no marks" : `marked ${m.join(", ")}`; };
 /** The least risky kind first: no list opens with full control of the cluster. */
 export const kindRank = (e: Entitlement | undefined): number => (!e ? 9 : { none: 0, raised: 1, high: 2 }[riskOf(e.marks)] * 10 + e.marks.length);
 /** The longest time one access of this kind can last, in seconds; 0 when the catalogue's text cannot be read. */
@@ -72,6 +81,23 @@ export function spanOf(r: Req): number {
   const t = r.approval_times[r.approvals.length - 1];
   if (!r.expires || !t) return r.ttl_seconds;
   return Math.max(1, Math.min(r.ttl_seconds, r.expires - t));
+}
+/** The time the agent asked for, when an approver made it shorter; else 0. */
+export const askedMore = (r: Req): number => (r.asked_ttl_seconds && r.asked_ttl_seconds > r.ttl_seconds ? r.asked_ttl_seconds : 0);
+/** How long an access that has ended really ran, in seconds; null when none was given. */
+export function ranOf(r: Req): number | null {
+  const start = r.approval_times[r.approvals.length - 1];
+  if (!r.expires || !start) return null;
+  const end = (r.status === "revoked" || r.status === "revoking") && r.revoked_at ? Math.min(r.revoked_at, r.expires) : r.expires;
+  return Math.max(0, end - start);
+}
+/** When a request reached its end (for the order of History): stopped, ran out, lapsed, or (the time is not kept) asked. */
+export function endedAt(r: Req): number {
+  if ((r.status === "revoked" || r.status === "revoking") && r.revoked_at) return r.revoked_at;
+  if (r.status === "approved" && r.expires) return r.expires;
+  if (r.status === "expired") return r.expires || r.created + 3600;
+  if (r.status === "denied" && r.denied_at) return r.denied_at;
+  return r.created;
 }
 export const cutShort = (r: Req): boolean => !!r.expires && r.status !== "pending" && spanOf(r) < r.ttl_seconds - 30;
 /** The server grants whole seconds and at least 10 minutes: no shorter choice is offered. */

@@ -38,10 +38,37 @@ export function Chooser() {
     <>
       <div class="vhead">
         <a class="back" id="give-back" href="#now"><Icon name="back" /><span>Home</span></a>
-        <a class="asks" id="give-asks" href="#now" hidden={!asks}>{asks === 1 ? "1 request needs you" : `${asks} requests need you`}</a>
+        <a class="askn" id="give-asks" href="#now" hidden={!asks}>{asks === 1 ? "1 request needs you" : `${asks} requests need you`}</a>
       </div>
-      <h1 class="vtitle" id="h-give" tabIndex={-1}>What may the agent ask for?</h1>
+      <h1 class="vtitle" id="h-give" tabIndex={-1}>New link</h1>
       <form id="form-give" class="flow" noValidate onSubmit={submit}>
+        {/* the limits say what they are without being opened */}
+        <Btn id="limits-open" class="quiet limits-open" aria-expanded={form.open ? "true" : "false"} aria-controls="limits"
+          onClick={() => {
+            setForm((f) => ({ ...f, open: !f.open }));
+            // what opened must be in sight, clear of the pinned button: no press may land on something that is half covered
+            if (!form.open) setTimeout(() => document.getElementById("limits")?.scrollIntoView({ block: "nearest" }), 0);
+          }}>
+          <Icon name="link" /><span id="limits-sum" aria-label={`Limits of the link: ${n === 1 ? "an agent can ask 1 time" : `agents can ask ${n} times`}, within ${dur(parseDur(form.valid))}`}><span class="askn"><span class="asks-signs" aria-hidden="true">{n <= 6 ? Array.from({ length: n }, () => <span><Icon name="agent" /></span>) : <span><Icon name="agent" /></span>}</span><span class="asks-n">{n === 1 ? "1 request" : `${n} requests`}</span></span><span class="give-t"><Icon name="clock" />open {dur(parseDur(form.valid))}</span></span><Icon name="chev" />
+        </Btn>
+        <div id="limits" class="limits" hidden={!form.open}>
+          <div class="field">
+            <label for="nreq" id="nreq-label">Requests</label>
+            <div class="stepper">
+              <button type="button" class="btn step" id="nreq-less" aria-label="One time fewer" aria-disabled={n <= 1 ? "true" : undefined} onClick={() => stepTo(Math.max(1, n - 1), n - 1 <= 1 ? "1 is the least." : "")}><Icon name="minus" /></button>
+              <input id="nreq" type="number" inputMode="numeric" min="1" max="20" step="1" value={form.count} onInput={(ev) => set({ count: ev.currentTarget.value })}
+                onBlur={() => set({ count: String(n), range: form.count.trim() !== String(n) ? `Changed to ${n}. ${RANGE}` : RANGE })} />
+              <button type="button" class="btn step" id="nreq-more" aria-label="One time more" aria-disabled={n >= 20 ? "true" : undefined} onClick={() => stepTo(Math.min(20, n + 1), n + 1 >= 20 ? "20 is the most." : "")}><Icon name="plus" /></button>
+            </div>
+            <p class="note" id="nreq-note" role="status">{form.range}</p>
+          </div>
+          <fieldset class="field">
+            <legend>Link open for</legend>
+            <div class="segs" id="valid">
+              {VALID.map(([value, words]) => <label class="seg" key={value}><input type="radio" name="valid" value={value} checked={form.valid === value} onChange={() => set({ valid: value })} /><span>{words}</span></label>)}
+            </div>
+          </fieldset>
+        </div>
         <fieldset id="fs-ents" aria-labelledby="h-give">
           <div id="ents" class="opts">
             {list.map((e) => (
@@ -56,32 +83,10 @@ export function Chooser() {
           <p class="field-err" id="ents-err" role="alert" hidden={!form.err}>{form.err}</p>
           <p class="flow-what" id="give-last" hidden={!form.again}>The same as that access. Change it if you need.</p>
         </fieldset>
-        {/* the limits say what they are without being opened */}
-        <Btn id="limits-open" class="quiet limits-open" aria-expanded={form.open ? "true" : "false"} aria-controls="limits"
-          onClick={() => { setForm((f) => ({ ...f, open: !f.open })); if (!form.open) setTimeout(() => document.getElementById("nreq")?.focus({ preventScroll: true }), 0); }}>
-          <Icon name="link" /><span id="limits-sum">{`${n === 1 ? "An agent can ask 1 time" : `Agents can ask ${n} times`}, within ${dur(parseDur(form.valid))}`}</span><Icon name="chev" />
-        </Btn>
-        <div id="limits" class="limits" hidden={!form.open}>
-          <div class="field">
-            <label for="nreq" id="nreq-label">How often agents can ask through this link</label>
-            <div class="stepper">
-              <button type="button" class="btn step" id="nreq-less" aria-label="One time fewer" aria-disabled={n <= 1 ? "true" : undefined} onClick={() => stepTo(Math.max(1, n - 1), n - 1 <= 1 ? "1 is the least." : "")}><Icon name="minus" /></button>
-              <input id="nreq" type="number" inputMode="numeric" min="1" max="20" step="1" value={form.count} onInput={(ev) => set({ count: ev.currentTarget.value })}
-                onBlur={() => set({ count: String(n), range: form.count.trim() !== String(n) ? `Changed to ${n}. ${RANGE}` : RANGE })} />
-              <button type="button" class="btn step" id="nreq-more" aria-label="One time more" aria-disabled={n >= 20 ? "true" : undefined} onClick={() => stepTo(Math.min(20, n + 1), n + 1 >= 20 ? "20 is the most." : "")}><Icon name="plus" /></button>
-            </div>
-            <p class="note" id="nreq-note" role="status">{form.range}</p>
-          </div>
-          <fieldset class="field">
-            <legend>Agents can ask during (this is not how long access lasts)</legend>
-            <div class="segs" id="valid">
-              {VALID.map(([value, words]) => <label class="seg" key={value}><input type="radio" name="valid" value={value} checked={form.valid === value} onChange={() => set({ valid: value })} /><span>{words}</span></label>)}
-            </div>
-          </fieldset>
-        </div>
         <Bar>
           {making.note("mklink-note")}
-          <button type="submit" class="btn primary" id="mklink" aria-busy={making.busy ? "true" : undefined} aria-disabled={making.busy ? "true" : undefined}>{making.label || "Create link"}</button>
+          {!form.entitlements.length && <p class="bar-hint" id="mklink-hint">Choose at least one kind of access above.</p>}
+          <button type="submit" class="btn primary" id="mklink" aria-busy={making.busy ? "true" : undefined} aria-disabled={making.busy || !form.entitlements.length ? "true" : undefined}>{making.label || "Create link"}</button>
         </Bar>
       </form>
     </>

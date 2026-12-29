@@ -97,6 +97,11 @@ pub struct Link {
     pub used: u32,
     #[serde(default)]
     pub revoked: bool,
+    /// Who closed the link, and when. Absent on links that were closed before these fields existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<u64>,
 }
 
 impl Link {
@@ -175,6 +180,9 @@ pub struct Request {
     /// Why it was denied when no person decided this request itself: `link_revoked`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denied_reason: Option<String>,
+    /// When it was denied. Absent on requests that were denied before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +201,10 @@ pub struct Request {
     pub sealed: Option<String>,
     #[serde(default)]
     pub delivered: bool,
+    /// How long the agent asked for. An approver can shorten `grant.ttl_secs`; this keeps what was asked, for
+    /// the record. Absent on requests stored before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_ttl_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -280,6 +292,8 @@ mod tests {
             max_requests: 1,
             used: 0,
             revoked: false,
+            revoked_by: None,
+            revoked_at: None,
         };
         assert!(l.usable(50));
         assert!(!l.usable(100));

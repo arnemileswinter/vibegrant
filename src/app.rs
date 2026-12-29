@@ -192,8 +192,19 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
     let root = s.settings.root();
     let page = axum::body::Bytes::from(page(&root));
     let st = AppState { s, sessions };
-    Router::new()
+    let home = root.clone();
+    // Under a path (`/vibegrant/`), the nested "/" answers `/vibegrant` only; the form with the slash at the
+    // end gets a route of its own.
+    let slash = (root != "/").then(|| (root.clone(), root.clone()));
+    let router = Router::new()
         // The page lives at `<root>app/`; its files are named relative to that.
+        // A person who types only the name of the host gets the app, not an empty page. This route is part
+        // of the app, so with VG_APP_LISTEN it answers on the app's listener only: the listener for agents
+        // stays silent at its root.
+        .route(
+            "/",
+            get(move || async move { Redirect::temporary(&format!("{home}app/")) }),
+        )
         .route(
             "/app",
             get(move || async move { Redirect::temporary(&format!("{root}app/")) }),
@@ -246,7 +257,15 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
         .route("/app/api/requests/{id}/revoke", post(revoke))
         .route("/app/api/links", get(links).post(link_start))
         .route("/app/api/links/{id}/revoke", post(link_revoke))
-        .route("/app/api/act/finish", post(act_finish))
+        .route("/app/api/act/finish", post(act_finish));
+    let router = match slash {
+        Some((at, to)) => router.route(
+            &at,
+            get(move || async move { Redirect::temporary(&format!("{to}app/")) }),
+        ),
+        None => router,
+    };
+    router
         // Every route above, and any added later, is behind the same-origin rule and the size limit.
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(origin, guard::same_origin))
@@ -806,6 +825,7 @@ async fn requests(State(st): State<AppState>, headers: HeaderMap) -> Response {
                 "cluster_wide": e.map(|e| e.cluster_wide),
                 "namespace": r.grant.namespace,
                 "ttl_seconds": r.grant.ttl_secs,
+                "asked_ttl_seconds": r.asked_ttl_secs,
                 "reason": r.reason,
                 "key_fingerprint": r.grant.key_fingerprint,
                 "approvals": r.approvals.iter().map(|a| &a.person).collect::<Vec<_>>(),
@@ -818,6 +838,7 @@ async fn requests(State(st): State<AppState>, headers: HeaderMap) -> Response {
                 "service_account": r.service_account,
                 "denied_by": r.denied_by,
                 "denied_reason": r.denied_reason,
+                "denied_at": r.denied_at,
                 "revoked_by": r.revoked_by,
                 "revoked_at": r.revoked_at,
             })
@@ -986,6 +1007,7 @@ async fn links(State(st): State<AppState>, headers: HeaderMap) -> Response {
                         "id": l.id, "created_by": l.created_by, "created": l.created, "expires": l.expires,
                         "entitlements": l.entitlements, "max_requests": l.max_requests, "used": l.used,
                         "usable": l.usable(now()), "revoked": l.revoked,
+                        "revoked_by": l.revoked_by, "revoked_at": l.revoked_at,
                     })
                 })
                 .collect::<Vec<_>>(),
