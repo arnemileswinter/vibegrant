@@ -8,7 +8,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::config::Settings;
+use crate::{
+    config::Settings,
+    metrics::{self, Op, Outcome},
+};
 
 pub struct Bao {
     http: reqwest::Client,
@@ -199,6 +202,25 @@ pub fn segment_ok(s: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%'))
 }
 
+/// What a call asks of OpenBao, from its method and path: the paths of the Kubernetes engine and of the
+/// leases, or else an entry of the KV store.
+fn op(method: &Method, path: &str) -> Op {
+    if path.contains("/v1/kubernetes/creds/") {
+        Op::Mint
+    } else if path.ends_with("/v1/sys/leases/revoke") {
+        Op::Revoke
+    } else if path.ends_with("/v1/kubernetes/config") {
+        Op::EngineReset
+    } else {
+        match method.as_str() {
+            "GET" => Op::KvRead,
+            "LIST" => Op::KvList,
+            "DELETE" => Op::KvDelete,
+            _ => Op::KvWrite,
+        }
+    }
+}
+
 fn segments(path: &str, what: &str) -> Result<Vec<String>> {
     let out: Vec<String> = path.trim_matches('/').split('/').map(str::to_owned).collect();
     if !out.iter().all(|s| segment_ok(s)) {
@@ -278,16 +300,16 @@ impl Bao {
         let jwt = tokio::fs::read_to_string(&self.sa_token)
             .await
             .context("reading the ServiceAccount token")?;
-        let r: Value = self
+        let started = Instant::now();
+        let sent = self
             .http
             .post(self.url(["auth", "kubernetes", "login"])?)
             .json(&json!({ "role": self.role, "jwt": jwt.trim() }))
             .send()
-            .await?
-            .error_for_status()
-            .context("OpenBao login")?
-            .json()
-            .await?;
+            .await;
+        let status = sent.as_ref().ok().map(|r| r.status().as_u16());
+        metrics::global().openbao(Op::Login, Outcome::of(status), started.elapsed());
+        let r: Value = sent?.error_for_status().context("OpenBao login")?.json().await?;
         let tok = r["auth"]["client_token"]
             .as_str()
             .context("no client_token")?
@@ -301,6 +323,27 @@ impl Bao {
     /// `Ok(None)` means "not there", and only a read or a list can say that: a 404 to a write, a mint or a
     /// revocation is a wrong mount or path, and must not pass for success.
     async fn call(&self, method: Method, url: Url, body: Option<Value>) -> Result<Option<Value>> {
+        let op = op(&method, url.path());
+        let started = Instant::now();
+        let mut status = None;
+        let answer = self.answer(method, url, body, &mut status).await;
+        let outcome = match &answer {
+            Ok(_) => Outcome::Ok,
+            Err(e) if e.is::<Conflict>() => Outcome::Conflict,
+            Err(_) => Outcome::of(status),
+        };
+        metrics::global().openbao(op, outcome, started.elapsed());
+        answer
+    }
+
+    /// `call` itself; `answered` is set to the status as soon as OpenBao has answered with one.
+    async fn answer(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<Value>,
+        answered: &mut Option<u16>,
+    ) -> Result<Option<Value>> {
         let tok = self.token().await?;
         let path = url.path().to_owned();
         let mut req = self.http.request(method.clone(), url).header("X-Vault-Token", tok);
@@ -318,6 +361,7 @@ impl Bao {
             }
         })?;
         let status = resp.status();
+        *answered = Some(status.as_u16());
         if status == reqwest::StatusCode::NOT_FOUND && (method == Method::GET || method.as_str() == "LIST") {
             return Ok(None);
         }
@@ -484,6 +528,15 @@ impl Bao {
         .await?;
         Ok(())
     }
+
+    /// Whether OpenBao is there for vibegrant: reachable, unsealed, and accepting vibegrant's login and a
+    /// read of its storage. The entry that is read is the one `State::new` reads first; its value is not
+    /// looked at.
+    pub async fn ready(&self) -> Result<()> {
+        self.call(Method::GET, self.kv_url("data", "state/vapid")?, None)
+            .await?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -495,6 +548,27 @@ mod tests {
         s.bao_addr = addr.into();
         s.bao_kv_prefix = prefix.into();
         Bao::new(&s)
+    }
+
+    #[test]
+    fn a_call_is_named_by_what_it_asks_for() {
+        let b = bao("https://bao.example/openbao", "vibegrant").unwrap();
+        let list = Method::from_bytes(b"LIST").unwrap();
+        let kv = b.kv_url("data", "requests/abc").unwrap();
+        let creds = b.url(["kubernetes", "creds", "vibegrant-read"]).unwrap();
+        let revoke = b.url(["sys", "leases", "revoke"]).unwrap();
+        let config = b.url(["kubernetes", "config"]).unwrap();
+        for (method, url, named) in [
+            (Method::GET, &kv, Op::KvRead),
+            (Method::POST, &kv, Op::KvWrite),
+            (Method::DELETE, &kv, Op::KvDelete),
+            (list, &kv, Op::KvList),
+            (Method::POST, &creds, Op::Mint),
+            (Method::PUT, &revoke, Op::Revoke),
+            (Method::POST, &config, Op::EngineReset),
+        ] {
+            assert_eq!(op(&method, url.path()), named, "{method} {url}");
+        }
     }
 
     #[test]

@@ -29,6 +29,8 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
 };
 
+use crate::metrics;
+
 /// Sources remembered at once. Beyond it, new sources share one bucket rather than grow the table.
 const MAX_SOURCES: usize = 4096;
 /// Link calls in flight at once. Each can wait on OpenBao for up to its timeout; without a bound, a burst
@@ -298,6 +300,7 @@ where
 
     fn accept(&self, stream: I, service: S) -> Self::Future {
         let Ok(permit) = self.slots.clone().try_acquire_owned() else {
+            metrics::global().connection_refused();
             // `stream` is dropped here, which closes the connection.
             return Box::pin(std::future::ready(Err(io::Error::other("too many connections"))));
         };
@@ -306,7 +309,12 @@ where
             let (stream, service) = tokio::time::timeout(HANDSHAKE, accepting)
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "handshake timed out"))??;
-            Ok((Held { stream, _slot: permit }, service))
+            let held = Held {
+                stream,
+                _slot: permit,
+                _open: metrics::global().connection(),
+            };
+            Ok((held, service))
         })
     }
 }
@@ -315,6 +323,7 @@ where
 pub struct Held<T> {
     stream: T,
     _slot: OwnedSemaphorePermit,
+    _open: metrics::Open,
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for Held<T> {

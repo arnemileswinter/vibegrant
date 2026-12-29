@@ -308,6 +308,12 @@ impl State {
         self.engine.lock().expect("engine state").refused
     }
 
+    /// What is waiting to be finished, for the metrics: revocations in force at the proxy that are not
+    /// recorded yet, and leases that no live grant names and that OpenBao has not revoked yet.
+    pub async fn waiting(&self) -> (usize, usize) {
+        (self.unrecorded.lock().await.len(), self.orphans.lock().await.len())
+    }
+
     fn engine_failed(&self, fault: EngineFault, lease: Option<&str>) {
         if !fault.stands() {
             return;
@@ -1144,7 +1150,7 @@ impl State {
             r.status = Status::Expired;
             r.sealed = None;
             match self.store(&r, version).await {
-                Ok(_) => event!("expired", request = id),
+                Ok(_) => event!("expired", request = id, of = if ended { "grant" } else { "request" }),
                 // It changed in this very moment; the next sweep looks again.
                 Err(e) if e.is::<Conflict>() => return Ok(()),
                 Err(e) => return Err(e),

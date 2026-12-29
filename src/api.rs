@@ -15,6 +15,7 @@ use tokio::sync::SemaphorePermit;
 
 use crate::{
     guard::Source,
+    metrics,
     model::Status,
     state::{Ask, Refusal, Shared},
 };
@@ -55,6 +56,7 @@ fn unavailable(e: &anyhow::Error) -> Response {
 /// link cannot make vibegrant ask OpenBao more often than the limit allows. A 429 tells nothing about links.
 fn admit(s: &Shared, source: std::net::IpAddr) -> Result<SemaphorePermit<'_>, Response> {
     let busy = |after: u64| {
+        metrics::global().rate_limited(metrics::Route::Link);
         let mut r = problem(StatusCode::TOO_MANY_REQUESTS, "too many requests; wait and try again");
         if let Ok(v) = header::HeaderValue::from_str(&after.to_string()) {
             r.headers_mut().insert(header::RETRY_AFTER, v);

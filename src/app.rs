@@ -379,6 +379,7 @@ fn refused(e: anyhow::Error) -> Response {
 
 fn limited(st: &AppState, source: std::net::IpAddr, person: &str) -> Option<Response> {
     let after = st.s.limits.signin(source, person).err()?;
+    crate::metrics::global().rate_limited(crate::metrics::Route::Signin);
     let mut r = fail(
         StatusCode::TOO_MANY_REQUESTS,
         "rate_limited",
@@ -668,7 +669,10 @@ async fn login_finish(State(st): State<AppState>, Input(b): Input<AssertionFinis
     };
     let res = match verify(&st, &person, &state, &b.credential).await {
         Ok(r) => r,
-        Err(r) => return r,
+        Err(r) => {
+            crate::metrics::global().signin_failed();
+            return r;
+        }
     };
     event!("signed_in", person = person);
     start_session(&st, &person, res.cred_id().as_ref()).await
