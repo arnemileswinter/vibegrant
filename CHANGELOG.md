@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.3.0](https://github.com/arnemileswinter/vibegrant/compare/v0.2.0...v0.3.0) (2026-12-29)
+
+
+### Features
+
+* **app:** clearer approver app: signs with words, no risk level, no yellow; the bare address leads to the app ([51dd91c](https://github.com/arnemileswinter/vibegrant/commit/51dd91cc20fc4474db3603342d1544910bafba38))
+* **app:** every sign with its word, and the fixes from five test users and a design review ([5512c45](https://github.com/arnemileswinter/vibegrant/commit/5512c459d9ea59875ee5cac48667814815c0869e))
+* **app:** no risk level of the app's own: the marks are the risk signs ([a53e10f](https://github.com/arnemileswinter/vibegrant/commit/a53e10f6f36c872e49f499e5ecb4f0c09181526a))
+* **app:** no yellow: high risk is the red of 'stop', thinned ([a4030e5](https://github.com/arnemileswinter/vibegrant/commit/a4030e52726b03ed3e3ddbdc60fffc37c3b44281))
+* **app:** one grammar along the journey: grouping, alignment and signs that mean one thing ([1ebd822](https://github.com/arnemileswinter/vibegrant/commit/1ebd822d6ab76ee7fb7d51ee48d960e1634b8849))
+* **app:** plain words on the risk signs, one card for 'New link' and what it makes ([8ce8b98](https://github.com/arnemileswinter/vibegrant/commit/8ce8b9843f5f7f350d8c9055123bb3723487e763))
+* **app:** say what you lose with notifications off, name your own place among the approvers ([a8a9842](https://github.com/arnemileswinter/vibegrant/commit/a8a98429e5f66745a6d0b53a0789f66ff0f25b69))
+* keep what the agent asked for, when a request was denied and who closed a link ([5812cd6](https://github.com/arnemileswinter/vibegrant/commit/5812cd66fe86b27afd6f71690f7a487105b1b1c9))
+* the bare address of the app leads to the app ([dd239ee](https://github.com/arnemileswinter/vibegrant/commit/dd239eed24f00eeac20f9329d3746b1a8f73ddfc))
+* with VG_BAO_ENGINE_RESET, have OpenBao's Kubernetes engine read its credential again ([819d506](https://github.com/arnemileswinter/vibegrant/commit/819d5062003d44de4f2402ad5dbf7ed8ab23aafa))
+
+
+### Bug Fixes
+
+* a mint that OpenBao does not answer in time is reported as that ([819d506](https://github.com/arnemileswinter/vibegrant/commit/819d5062003d44de4f2402ad5dbf7ed8ab23aafa))
+* a mint to a path without a Kubernetes engine is not reported as storage being down ([819d506](https://github.com/arnemileswinter/vibegrant/commit/819d5062003d44de4f2402ad5dbf7ed8ab23aafa))
+* after a lease that cannot be revoked, leave the other stuck leases to the next sweep ([819d506](https://github.com/arnemileswinter/vibegrant/commit/819d5062003d44de4f2402ad5dbf7ed8ab23aafa))
+* remember only a refused credential of the engine, and say when it was last seen ([819d506](https://github.com/arnemileswinter/vibegrant/commit/819d5062003d44de4f2402ad5dbf7ed8ab23aafa))
+* revoke the lease of a grant that ended by its time ([3874af2](https://github.com/arnemileswinter/vibegrant/commit/3874af2f6b23da34a09e92a916856a8ddc35e033))
+* say when OpenBao answered but did not create the access ([6161b24](https://github.com/arnemileswinter/vibegrant/commit/6161b24391be9309b9b264c92e0f6183b7f11312))
+* say when OpenBao did not create the access, and let vibegrant repair a refused engine credential ([#12](https://github.com/arnemileswinter/vibegrant/issues/12)) ([0ceef02](https://github.com/arnemileswinter/vibegrant/commit/0ceef0265bd2fc9095c56398d0e7a6d9878966a4))
+
 ## [0.2.0](https://github.com/arnemileswinter/vibegrant/compare/v0.1.1...v0.2.0) (2026-12-29)
 
 
