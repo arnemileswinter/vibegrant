@@ -341,6 +341,39 @@ async fn a_refused_mint_is_not_remembered_as_a_fault_of_the_engine() {
     assert!(s.engine_failing_since().is_none());
 }
 
+/// A grant ends by its time. If OpenBao could not remove the ServiceAccount and the binding then, its lease
+/// is still there: vibegrant asks until it is gone, and says meanwhile that the engine fails.
+#[tokio::test]
+async fn a_lease_openbao_could_not_end_is_revoked_once_it_can() {
+    let (s, mock) = setup().await;
+    let r = pending_request(&s, "read", "").await;
+    s.approve(&r.id, "alice", r.grant.clone()).await.unwrap();
+    let key = format!("requests/{}", r.id);
+    let mut rec = s.request(&r.id).await.unwrap().unwrap();
+    rec.expires = Some(now() - 1);
+    s.bao.put(&key, &rec).await.unwrap();
+
+    mock.lock().unwrap().fail_revoke = true;
+    s.sweep().await.unwrap();
+    assert_eq!(
+        stored(&mock, &key)["status"],
+        "expired",
+        "the grant ends whatever OpenBao does"
+    );
+    assert!(mock.lock().unwrap().revoked.is_empty());
+    assert!(s.engine_failing_since().is_some());
+    s.sweep().await.unwrap();
+    assert!(s.engine_failing_since().is_some(), "still failing");
+
+    mock.lock().unwrap().fail_revoke = false;
+    s.sweep().await.unwrap();
+    assert_eq!(mock.lock().unwrap().revoked, ["kubernetes/creds/vibegrant-read/1"]);
+    assert!(s.engine_failing_since().is_none());
+    // Done: the lease is not asked about again.
+    s.sweep().await.unwrap();
+    assert_eq!(mock.lock().unwrap().revoked.len(), 1);
+}
+
 /// F-17. The first sign-in step answers alike for a person without a passkey and for a name nobody has,
 /// and the same name gets the same credential IDs every time.
 #[tokio::test]
