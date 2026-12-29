@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0](https://github.com/arnemileswinter/vibegrant/compare/v0.3.0...v0.4.0) (2026-12-29)
+
+
+### Features
+
+* an ended grant says so, kubectl --raw paths, metrics and health for operators ([#13](https://github.com/arnemileswinter/vibegrant/issues/13)) ([56ec4b2](https://github.com/arnemileswinter/vibegrant/commit/56ec4b2128c8ace21dfcac9652274543d970202b))
+* metrics and health answers on a listener of their own ([817a0c3](https://github.com/arnemileswinter/vibegrant/commit/817a0c359715545d7d48267ea8c3a69a0e19f20f))
+* tell the holder of an ended grant's token that the grant has ended ([218ba17](https://github.com/arnemileswinter/vibegrant/commit/218ba1735f1a60614d5dad00c19a3f57d5bcbd3e))
+
 ## [0.3.0](https://github.com/arnemileswinter/vibegrant/compare/v0.2.0...v0.3.0) (2026-12-29)
 
 
