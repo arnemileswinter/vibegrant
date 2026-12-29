@@ -28,6 +28,8 @@ pub(crate) struct Mock {
     pub(crate) revoked: Vec<String>,
     pub(crate) down: bool,
     pub(crate) fail_put_of: Option<String>,
+    /// Further entries whose writes fail.
+    pub(crate) fail_puts_of: Vec<String>,
     pub(crate) fail_revoke: bool,
     /// The status and body the Kubernetes engine answers a mint with, instead of minting.
     pub(crate) fail_mint: Option<(u16, String)>,
@@ -81,7 +83,7 @@ async fn bao(AxState(m): AxState<Shared0>, method: Method, uri: Uri, body: Bytes
                 None => StatusCode::NOT_FOUND.into_response(),
             },
             "POST" | "PUT" => {
-                if g.fail_put_of.as_deref() == Some(key) {
+                if g.fail_put_of.as_deref() == Some(key) || g.fail_puts_of.iter().any(|k| k == key) {
                     return (StatusCode::INTERNAL_SERVER_ERROR, r#"{"errors":["storage"]}"#).into_response();
                 }
                 let v: Value = serde_json::from_slice(&body).unwrap();

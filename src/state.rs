@@ -44,6 +44,8 @@ const UNRECORDED_LEASES: &str = "state/leases";
 /// The engine is made to read its credential again at most this often. If that did not help a minute ago,
 /// it does not help now, and every write to `kubernetes/config` is a write to OpenBao's storage.
 const RESET_EVERY: Duration = Duration::from_secs(60);
+/// How long a decision waits for the list of unrecorded leases to be stored.
+const SAVE_NOW: Duration = Duration::from_secs(5);
 
 /// What the proxy needs to know about a live grant.
 #[derive(Clone, Debug)]
@@ -443,6 +445,8 @@ impl State {
                 true
             }
             Err(e) => {
+                // Not a reset: the next call may try.
+                *self.last_reset.lock().expect("reset time") = None;
                 warn!(error = %format!("{e:#}"), "VG_BAO_ENGINE_RESET is set, but OpenBao did not take the write to kubernetes/config");
                 false
             }
@@ -1108,7 +1112,9 @@ impl State {
         if let Err(e) = self.revoke_lease(lease).await {
             error!(lease, error = %e, "a minted lease was not recorded and could not be revoked yet");
             self.orphans.lock().await.push(lease.to_owned());
-            self.save_orphans(&[]).await;
+            // The caller holds `decide`, and storage has just failed: a short try now, the sweep later.
+            self.orphans_unsaved.store(true, Ordering::Relaxed);
+            let _ = tokio::time::timeout(SAVE_NOW, self.save_orphans(&[])).await;
         }
     }
 
@@ -1299,6 +1305,8 @@ impl State {
         .await;
         match done {
             Ok(()) => true,
+            // Somebody else wrote the record in this moment; the next sweep reads what it says.
+            Err(e) if e.is::<Conflict>() => true,
             Err(e) => {
                 warn!(request = %id, error = %format!("{e:#}"), "the grant has ended, but OpenBao has not removed what it created for it");
                 false

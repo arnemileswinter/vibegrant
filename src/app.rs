@@ -41,7 +41,8 @@ const CEREMONY: Duration = Duration::from_secs(300);
 /// caller elsewhere who starts sign-ins under a person's name cannot push out the one that person is in.
 const STARTS_PER_PERSON: usize = 16;
 /// Sign-in and enrolment ceremonies in flight in total. Each start already costs its source a rate-limit
-/// token; this bounds the memory whatever the number of sources. Beyond it the oldest of all gives way.
+/// token; this bounds the memory whatever the number of sources. Beyond it the source that holds the most
+/// gives up its oldest, so a source with one sign-in open is the last to lose it.
 const STARTS_IN_ALL: usize = 4096;
 /// Step-up ceremonies in flight per signed-in person.
 const ACTS_PER_PERSON: usize = 4;
@@ -85,9 +86,10 @@ impl Sessions {
         self.begin_with(c, None, None).await
     }
 
-    /// Stores a ceremony. Expired ones are dropped. The store stays bounded per person, and room is only
-    /// ever made from the same person's own oldest ceremonies; for the ceremonies that need no session,
-    /// only from those that were started from the same `source`.
+    /// Stores a ceremony. Expired ones are dropped. The store stays bounded per person, and room is made
+    /// from the same person's own oldest ceremonies; for the ceremonies that need no session, from those
+    /// that were started from the same `source`, and at the bound for all of them from the source that
+    /// holds the most.
     async fn begin_with(&self, c: Ceremony, code: Option<String>, source: Option<IpAddr>) -> String {
         let id = random_token(16);
         let source = source.map(guard::source_key);
@@ -110,7 +112,15 @@ impl Sessions {
             }
         }
         while m.len() >= in_all {
-            let Some(oldest) = m.iter().min_by_key(|(_, f)| f.at).map(|(k, _)| k.clone()) else {
+            let mut held: HashMap<Option<IpAddr>, usize> = HashMap::new();
+            for f in m.values() {
+                *held.entry(f.source).or_default() += 1;
+            }
+            let Some(oldest) = m
+                .iter()
+                .max_by_key(|(_, f)| (held[&f.source], std::cmp::Reverse(f.at)))
+                .map(|(k, _)| k.clone())
+            else {
                 break;
             };
             m.remove(&oldest);
@@ -1246,12 +1256,19 @@ mod security_regressions {
         }
         assert_eq!(sessions.ceremonies.lock().await.len(), STARTS_PER_PERSON);
 
-        // Many sources: the total stays bounded.
+        // Many sources: the total stays bounded, at the cost of the sources that hold the most. The one
+        // sign-in of a person, the oldest of all, stays.
         let sessions = Sessions::default();
+        let mine = sessions.begin_with(start("alice"), None, at("198.51.100.7")).await;
         for i in 0..(STARTS_IN_ALL as u32 + 50) {
-            let source = IpAddr::V4(std::net::Ipv4Addr::from(0x0b00_0000 + i));
+            let source = IpAddr::V4(std::net::Ipv4Addr::from(0x0b00_0000 + i / 2));
             sessions.begin_with(start("alice"), None, Some(source)).await;
         }
-        assert_eq!(sessions.ceremonies.lock().await.len(), STARTS_IN_ALL);
+        let held = sessions.ceremonies.lock().await;
+        assert_eq!(held.len(), STARTS_IN_ALL);
+        assert!(
+            held.contains_key(&mine),
+            "the bound for all discarded the oldest sign-in"
+        );
     }
 }

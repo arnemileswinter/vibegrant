@@ -184,8 +184,8 @@ async fn an_unrecorded_lease_and_an_open_revocation_survive_a_restart() {
     assert_eq!(s2.waiting().await, (0, 0));
 }
 
-/// The list of unrecorded leases could not be written when the lease was left over (storage was down too).
-/// The sweep writes it once it can.
+/// The list of unrecorded leases could not be written when the lease was left over (storage refused it
+/// too). The sweep writes it once it can, also while OpenBao still cannot revoke the lease.
 #[tokio::test]
 async fn the_list_of_unrecorded_leases_is_written_once_storage_takes_it() {
     let (s, mock) = setup().await;
@@ -193,26 +193,23 @@ async fn the_list_of_unrecorded_leases_is_written_once_storage_takes_it() {
     {
         let mut g = mock.lock().unwrap();
         g.fail_put_of = Some(format!("requests/{}", r.id));
+        g.fail_puts_of = vec!["state/leases".into()];
         g.fail_revoke = true;
     }
-    // The record cannot be written, and after it nothing else either.
-    let down = mock.clone();
-    let failing = s.approve(&r.id, "alice", r.grant.clone());
-    let (out, ()) = tokio::join!(failing, async move {
-        while down.lock().unwrap().mints.is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    });
-    out.unwrap_err();
+    s.approve(&r.id, "alice", r.grant.clone()).await.unwrap_err();
     assert_eq!(s.waiting().await.1, 1);
-    {
-        let mut g = mock.lock().unwrap();
-        g.kv.remove("state/leases");
-        g.fail_put_of = None;
-    }
-    // KV lost the entry (as if its write had failed); the lease is still refused. The sweep stores it.
+    assert!(!mock.lock().unwrap().kv.contains_key("state/leases"));
     s.sweep().await.unwrap();
-    assert_eq!(s.waiting().await.1, 1);
+    assert!(!mock.lock().unwrap().kv.contains_key("state/leases"));
+
+    mock.lock().unwrap().fail_puts_of.clear();
+    s.sweep().await.unwrap();
+    assert_eq!(
+        stored(&mock, "state/leases"),
+        json!(["kubernetes/creds/vibegrant-read/1"])
+    );
+    assert_eq!(restarted(&s).await.waiting().await.1, 1);
+
     mock.lock().unwrap().fail_revoke = false;
     s.sweep().await.unwrap();
     assert_eq!(mock.lock().unwrap().revoked, ["kubernetes/creds/vibegrant-read/1"]);
