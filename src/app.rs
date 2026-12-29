@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -35,9 +36,13 @@ const COOKIE: &str = "vibegrant_session";
 /// A passkey step must be finished within this time of its start. What it approves was fixed at the start,
 /// so it must not be held back for long.
 const CEREMONY: Duration = Duration::from_secs(300);
-/// Sign-in and enrolment ceremonies in flight per person. Starting one needs no session, so there is a
-/// bound; beyond it only the same person's oldest gives way.
+/// Sign-in and enrolment ceremonies in flight per person and source address. Starting one needs no session,
+/// so there is a bound; beyond it only the oldest of the same person from the same source gives way. A
+/// caller elsewhere who starts sign-ins under a person's name cannot push out the one that person is in.
 const STARTS_PER_PERSON: usize = 16;
+/// Sign-in and enrolment ceremonies in flight in total. Each start already costs its source a rate-limit
+/// token; this bounds the memory whatever the number of sources. Beyond it the oldest of all gives way.
+const STARTS_IN_ALL: usize = 4096;
 /// Step-up ceremonies in flight per signed-in person.
 const ACTS_PER_PERSON: usize = 4;
 /// How often a session is checked against the person's passkeys.
@@ -59,6 +64,8 @@ struct InFlight {
     at: Instant,
     /// The enrolment code a registration was started with; it is spent when the passkey is stored.
     code: Option<String>,
+    /// Where a ceremony without a session was started from, as the rate limits see a source.
+    source: Option<IpAddr>,
 }
 
 /// Ceremonies in flight and signed-in sessions; both live only in memory.
@@ -73,24 +80,27 @@ pub struct Sessions {
 }
 
 impl Sessions {
+    /// Stores the step-up ceremony of a signed-in person.
     async fn begin(&self, c: Ceremony) -> String {
-        self.begin_with(c, None).await
+        self.begin_with(c, None, None).await
     }
 
     /// Stores a ceremony. Expired ones are dropped. The store stays bounded per person, and room is only
-    /// ever made from the same person's own oldest ceremonies: nobody can push out anyone else's.
-    async fn begin_with(&self, c: Ceremony, code: Option<String>) -> String {
+    /// ever made from the same person's own oldest ceremonies; for the ceremonies that need no session,
+    /// only from those that were started from the same `source`.
+    async fn begin_with(&self, c: Ceremony, code: Option<String>, source: Option<IpAddr>) -> String {
         let id = random_token(16);
-        let (map, most) = match c {
-            Ceremony::Act { .. } => (&self.acts, ACTS_PER_PERSON),
-            _ => (&self.ceremonies, STARTS_PER_PERSON),
+        let source = source.map(guard::source_key);
+        let (map, most, in_all) = match c {
+            Ceremony::Act { .. } => (&self.acts, ACTS_PER_PERSON, usize::MAX),
+            _ => (&self.ceremonies, STARTS_PER_PERSON, STARTS_IN_ALL),
         };
         let mut m = map.lock().await;
         let at = Instant::now();
         m.retain(|_, f| at.duration_since(f.at) < CEREMONY);
         let mut own: Vec<(Instant, String)> = m
             .iter()
-            .filter(|(_, f)| f.ceremony.person() == c.person())
+            .filter(|(_, f)| f.ceremony.person() == c.person() && f.source == source)
             .map(|(k, f)| (f.at, k.clone()))
             .collect();
         if own.len() >= most {
@@ -99,7 +109,21 @@ impl Sessions {
                 m.remove(k);
             }
         }
-        m.insert(id.clone(), InFlight { ceremony: c, at, code });
+        while m.len() >= in_all {
+            let Some(oldest) = m.iter().min_by_key(|(_, f)| f.at).map(|(k, _)| k.clone()) else {
+                break;
+            };
+            m.remove(&oldest);
+        }
+        m.insert(
+            id.clone(),
+            InFlight {
+                ceremony: c,
+                at,
+                code,
+                source,
+            },
+        );
         id
     }
 
@@ -410,28 +434,30 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Input<T> {
 
 async fn signed_in(st: &AppState, headers: &HeaderMap) -> Result<String, Response> {
     let unauthorized = || fail(StatusCode::UNAUTHORIZED, "not_signed_in", "sign in");
-    let id = headers
+    // A browser can hold several cookies of this name: another host of the same domain, or a page reached
+    // without TLS, can set one for a wider domain or a longer path, and that one is sent first. Such a
+    // cookie must not stand in front of the session the server gave out.
+    let sent: Vec<&str> = headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
-        .filter_map(|c| c.trim().strip_prefix(&format!("{COOKIE}=")))
-        .next()
-        .map(str::to_owned)
-        .ok_or_else(unauthorized)?;
-    let (person, cred, due) = {
-        let mut sessions = st.sessions.sessions.lock().await;
-        match sessions.get(&id) {
-            Some(s) if s.until > now() => (
-                s.person.clone(),
-                s.cred.clone(),
-                s.checked + SESSION_CHECK_SECS <= now(),
-            ),
-            _ => {
-                sessions.remove(&id);
-                return Err(unauthorized());
-            }
-        }
+        .filter_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        .collect();
+    let (id, person, cred, due) = {
+        let sessions = st.sessions.sessions.lock().await;
+        let t = now();
+        sent.iter()
+            .find_map(|id| {
+                let s = sessions.get(*id).filter(|s| s.until > t)?;
+                Some((
+                    (*id).to_owned(),
+                    s.person.clone(),
+                    s.cred.clone(),
+                    s.checked + SESSION_CHECK_SECS <= t,
+                ))
+            })
+            .ok_or_else(unauthorized)?
     };
     if due {
         match st.s.person(&person).await {
@@ -513,7 +539,7 @@ async fn enrol_start(State(st): State<AppState>, Source(source): Source, Input(b
                 state,
             };
             // The code is not spent yet: a cancelled passkey prompt must not cost the person their code.
-            let cid = st.sessions.begin_with(ceremony, Some(code)).await;
+            let cid = st.sessions.begin_with(ceremony, Some(code), Some(source)).await;
             Json(json!({ "ceremony": cid, "options": options })).into_response()
         }
         Err(e) => internal(e),
@@ -608,7 +634,7 @@ async fn login_start(State(st): State<AppState>, Source(source): Source, Input(b
                 person: b.person,
                 state,
             };
-            let cid = st.sessions.begin(ceremony).await;
+            let cid = st.sessions.begin_with(ceremony, None, Some(source)).await;
             Json(json!({ "ceremony": cid, "options": options })).into_response()
         }
         // Nobody can finish this one; it looks like any other.
@@ -1175,5 +1201,56 @@ mod security_regressions {
             sessions.ceremonies.lock().await.contains_key(&mine),
             "alice's ceremony was discarded by 300 others"
         );
+    }
+
+    /// Whoever starts sign-ins under a person's name from elsewhere does not end the sign-in that person is
+    /// in; from one source the number in flight stays bounded, and so does the total.
+    #[tokio::test]
+    async fn sign_ins_started_elsewhere_under_my_name_do_not_discard_mine() {
+        let url: webauthn_rs::prelude::Url = "https://grant.example.org".parse().unwrap();
+        let w = webauthn_rs::prelude::WebauthnBuilder::new("grant.example.org", &url)
+            .unwrap()
+            .build()
+            .unwrap();
+        let start = |name: &str| {
+            let (_, state) = w
+                .start_passkey_registration(crate::state::person_uuid(name), name, name, None)
+                .unwrap();
+            Ceremony::Enrol {
+                person: name.to_owned(),
+                state,
+            }
+        };
+        let at = |a: &str| Some(a.parse::<IpAddr>().unwrap());
+        let sessions = Sessions::default();
+        let mine = sessions.begin_with(start("alice"), None, at("198.51.100.7")).await;
+        for i in 0..300u32 {
+            let elsewhere = if i % 2 == 0 { "203.0.113.9" } else { "2001:db8:5::1" };
+            sessions.begin_with(start("alice"), None, at(elsewhere)).await;
+        }
+        let held = sessions.ceremonies.lock().await;
+        assert!(
+            held.contains_key(&mine),
+            "alice's sign-in was discarded by sign-ins started under her name from other addresses"
+        );
+        assert_eq!(held.len(), 1 + 2 * STARTS_PER_PERSON, "each source keeps its own bound");
+        drop(held);
+
+        // Addresses of one IPv6 /64 are one source, as for the rate limits.
+        let sessions = Sessions::default();
+        for i in 0..40u32 {
+            sessions
+                .begin_with(start("alice"), None, at(&format!("2001:db8:5:0:{i:x}::1")))
+                .await;
+        }
+        assert_eq!(sessions.ceremonies.lock().await.len(), STARTS_PER_PERSON);
+
+        // Many sources: the total stays bounded.
+        let sessions = Sessions::default();
+        for i in 0..(STARTS_IN_ALL as u32 + 50) {
+            let source = IpAddr::V4(std::net::Ipv4Addr::from(0x0b00_0000 + i));
+            sessions.begin_with(start("alice"), None, Some(source)).await;
+        }
+        assert_eq!(sessions.ceremonies.lock().await.len(), STARTS_IN_ALL);
     }
 }

@@ -7,7 +7,7 @@ use openssl::{
     asn1::Asn1Time,
     cms::{CMSOptions, CmsContentInfo},
     hash::MessageDigest,
-    pkey::{PKey, Private, Public},
+    pkey::{Id, PKey, Private, Public},
     rsa::Rsa,
     stack::Stack,
     symm::Cipher,
@@ -21,13 +21,25 @@ pub const MAX_RSA_BITS: u32 = 8192;
 /// An 8192-bit key is about 1.2 kB of PEM; anything much longer is not a key.
 pub const MAX_PEM_BYTES: usize = 16 * 1024;
 
-/// Parses an agent's PEM public key; RSA of 3072 to 8192 bits.
+/// Parses an agent's PEM public key; RSA of 3072 to 8192 bits. Only a key that `seal` can encrypt to, and
+/// that then keeps the secret, is accepted: a request with any other key would be approved, minted, and
+/// only then found impossible to deliver.
 pub fn parse_public_key(pem: &str) -> Result<PKey<Public>> {
     if pem.len() > MAX_PEM_BYTES {
         bail!("public_key is too long");
     }
     let key = PKey::public_key_from_pem(pem.as_bytes()).context("public_key is not a PEM public key")?;
+    // Not RSA-PSS: such a key is for signatures only.
+    if key.id() != Id::RSA {
+        bail!("public_key must be an RSA key (rsaEncryption)");
+    }
     let rsa = key.rsa().context("public_key must be an RSA key")?;
+    // An even modulus is no RSA modulus. With an exponent of 1 nothing is encrypted at all; 65537 is what
+    // every tool makes, and OpenSSL refuses to use one above 64 bits with a large modulus.
+    let e = rsa.e();
+    if !rsa.n().is_bit_set(0) || !e.is_bit_set(0) || e.num_bits() < 17 || e.num_bits() > 64 {
+        bail!("public_key must be an RSA key with an odd public exponent of at least 65537, as openssl makes it");
+    }
     if rsa.size() * 8 < MIN_RSA_BITS {
         bail!("public_key must have at least {MIN_RSA_BITS} bits");
     }
@@ -139,6 +151,48 @@ mod tests {
         let with_extra = format!("{pem}anything after the key\n");
         let key = parse_public_key(&with_extra).unwrap();
         assert_eq!(public_key_pem(&key).unwrap(), pem);
+    }
+
+    /// A key that passes must be one that can be sealed to: these passed, and failed only after the mint.
+    #[test]
+    fn refuses_keys_that_cannot_be_sealed_to_or_do_not_encrypt() {
+        use openssl::bn::BigNum;
+        let pem_of = |k: PKey<Private>| String::from_utf8(k.public_key_to_pem().unwrap()).unwrap();
+
+        let ctx = openssl::pkey_ctx::PkeyCtx::new_id(Id::RSA_PSS);
+        let pss = ctx.and_then(|mut c| {
+            c.keygen_init()?;
+            c.set_rsa_keygen_bits(3072)?;
+            c.keygen()
+        });
+        let pss = pem_of(pss.unwrap());
+        assert!(parse_public_key(&pss).is_err(), "an RSA-PSS key was accepted");
+
+        let n3072 = Rsa::generate(3072).unwrap();
+        let n4096 = Rsa::generate(4096).unwrap();
+        let minus = |n: &openssl::bn::BigNumRef, w: u32| {
+            let mut x = n.to_owned().unwrap();
+            x.sub_word(w).unwrap();
+            x
+        };
+        let num = |w: u32| BigNum::from_u32(w).unwrap();
+        let cases = [
+            ("exponent 1", n3072.n().to_owned().unwrap(), num(1)),
+            ("exponent 2", n3072.n().to_owned().unwrap(), num(2)),
+            ("exponent 3", n3072.n().to_owned().unwrap(), num(3)),
+            ("exponent 65536", n3072.n().to_owned().unwrap(), num(65536)),
+            ("a huge exponent", n4096.n().to_owned().unwrap(), minus(n4096.n(), 2)),
+            ("an even modulus", minus(n3072.n(), 1), num(65537)),
+        ];
+        for (what, n, e) in cases {
+            let k = PKey::from_rsa(Rsa::from_public_components(n, e).unwrap()).unwrap();
+            let pem = String::from_utf8(k.public_key_to_pem().unwrap()).unwrap();
+            assert!(parse_public_key(&pem).is_err(), "a key with {what} was accepted");
+        }
+
+        // What `openssl genpkey` makes still passes, and can be sealed to.
+        let (_, pem) = agent_key(4096);
+        assert!(seal(&parse_public_key(&pem).unwrap(), b"x").is_ok());
     }
 
     #[test]

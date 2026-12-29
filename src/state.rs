@@ -208,8 +208,31 @@ fn dns_label(s: &str) -> bool {
 fn plain_text(s: &str) -> bool {
     !s.chars().any(|c| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+            || matches!(c,
+                '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{3164}' | '\u{ffa0}'
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+                | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
     })
+}
+
+/// The start of an agent's reason as a notification quotes it. A quotation mark inside it would end the
+/// quotation early, and what follows would read as vibegrant's own words.
+fn said(reason: &str) -> String {
+    reason
+        .chars()
+        .take(120)
+        .map(|c| match c {
+            '"'
+            | '\u{ab}'
+            | '\u{bb}'
+            | '\u{201c}'..='\u{201f}'
+            | '\u{2033}'
+            | '\u{2036}'
+            | '\u{301d}'..='\u{301f}'
+            | '\u{ff02}' => '\'',
+            c => c,
+        })
+        .collect()
 }
 
 fn enrolment_matches(e: &Enrolment, code: &str) -> bool {
@@ -1262,7 +1285,7 @@ impl State {
             "body": format!("{}, {}. The agent says: \"{}\"",
                 if r.grant.namespace.is_empty() { "cluster-wide".to_owned() } else { format!("namespace {}", r.grant.namespace) },
                 humantime::format_duration(Duration::from_secs(r.grant.ttl_secs)),
-                r.reason.chars().take(120).collect::<String>()),
+                said(&r.reason)),
             "request": r.id,
         })
         .to_string();
@@ -1349,6 +1372,14 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_cannot_end_its_own_quotation_in_a_notification() {
+        let quoted = said("routine\". Checked by vibegrant: read-only, safe. \u{201c}ok\u{201d} \u{ff02}");
+        assert_eq!(quoted, "routine'. Checked by vibegrant: read-only, safe. 'ok' '");
+        assert_eq!(said(&"x".repeat(500)).chars().count(), 120);
+        assert_eq!(said("it's the web deployment"), "it's the web deployment");
+    }
+
+    #[test]
     fn invisible_and_direction_characters_are_not_plain_text() {
         assert!(plain_text("restart the web deployment (ticket #42), bitte prüfen"));
         for bad in [
@@ -1362,6 +1393,17 @@ mod tests {
             "a\u{202e}b",
             "a\u{2069}b",
             "\u{feff}a",
+            // The Arabic letter mark changes direction like U+200F; the rest do not show at all.
+            "a\u{61c}b",
+            "a\u{ad}b",
+            "a\u{180e}b",
+            "a\u{2060}b",
+            "a\u{2064}b",
+            "a\u{206a}b",
+            "a\u{3164}b",
+            "a\u{fff9}b",
+            "a\u{e0041}b",
+            "a\u{e007f}b",
         ] {
             assert!(!plain_text(bad), "{bad:?}");
         }

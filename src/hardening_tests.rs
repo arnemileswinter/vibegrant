@@ -26,6 +26,9 @@ const ORIGIN: &str = "https://grant.example.org";
 const RP_ID: &str = "grant.example.org";
 const CODE: &str = "0123456789abcdef";
 
+#[path = "hardening_more.rs"]
+mod more;
+
 /// The app as `main` serves it: its routes behind the header layer.
 async fn serve_app(s: &Shared) -> String {
     serve_app_with_sessions(s).await.0

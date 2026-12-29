@@ -47,6 +47,21 @@ pub struct Limiter {
     buckets: std::sync::Mutex<HashMap<(IpAddr, u64), (f64, Instant)>>,
 }
 
+/// One source, for everything that counts per source: an IPv4 address, or an IPv6 /64, since one host
+/// commands all of its /64.
+pub fn source_key(who: IpAddr) -> IpAddr {
+    match who {
+        IpAddr::V4(_) => who,
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let s = a.segments();
+                IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        },
+    }
+}
+
 impl Limiter {
     pub fn new(per_minute: u32) -> Self {
         Self {
@@ -56,18 +71,8 @@ impl Limiter {
         }
     }
 
-    /// One source for the limiter: an IPv4 address, or an IPv6 /64, since one host commands all of its /64.
     fn key(who: IpAddr) -> IpAddr {
-        match who {
-            IpAddr::V4(_) => who,
-            IpAddr::V6(a) => match a.to_ipv4_mapped() {
-                Some(v4) => IpAddr::V4(v4),
-                None => {
-                    let s = a.segments();
-                    IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
-                }
-            },
-        }
+        source_key(who)
     }
 
     /// Counts one call from `who`. `Err` holds the seconds after which the next call will pass.
