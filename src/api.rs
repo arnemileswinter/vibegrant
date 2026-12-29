@@ -118,7 +118,9 @@ Ask for the least access and the shortest time that does the job: the person see
    curl -sS {base}/requests -F 'public_key=<vibegrant.pub' -F entitlement={example} \
      -F namespace= -F ttl=1h --form-string 'reason=...'
 
-   The answer holds your request "id". Tell your user that a request awaits their approval.
+   The answer holds your request "id" and "key_fingerprint". Tell your user that a request awaits their
+   approval, and show them the first 16 characters of the fingerprint: the approval screen shows the same
+   16 as "Agent key", which is how they tell your request from one that somebody else made with this link.
 
 3. Poll every 5 seconds until "status" is no longer "pending" (requests lapse after an hour). The first
    answer with "approved" carries "kubeconfig_cms", and only that one, so always save the answer:
@@ -205,9 +207,11 @@ async fn create(State(s): State<Shared>, Source(source): Source, Path(secret): P
         Ok(None) => return not_found(),
         Err(e) => return unavailable(&e),
     }
-    let ask = match read_ask(req, &s).await {
-        Ok(a) => a,
-        Err(r) => return r,
+    // The slot is held while the body arrives; a body that never ends must not keep it.
+    let ask = match tokio::time::timeout(crate::guard::BODY_READ, read_ask(req, &s)).await {
+        Ok(Ok(a)) => a,
+        Ok(Err(r)) => return r,
+        Err(_) => return problem(StatusCode::REQUEST_TIMEOUT, "the request body did not arrive in time"),
     };
     match s.create_request(&secret, ask).await {
         Ok(r) => (

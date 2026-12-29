@@ -4,6 +4,7 @@
 
 use std::{
     future::Future,
+    net::IpAddr,
     pin::Pin,
     sync::Arc,
     task::{Context as TaskContext, Poll},
@@ -14,7 +15,7 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{Request, State},
-    http::{HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::any,
 };
@@ -145,7 +146,86 @@ fn target(upstream: &str, uri: &Uri) -> Option<(String, Result<Uri, axum::http::
     Some((grant.to_owned(), format!("{upstream}/{rest}{query}").parse()))
 }
 
-async fn forward(State(p): State<Proxy>, mut req: Request) -> Response {
+/// Whether a header says who is calling or from where. The API server, or whatever stands in front of it,
+/// may take such a header at its word: impersonation, the identity headers of an authenticating proxy, and
+/// the forwarding headers from which the audit log takes its source addresses.
+fn claims_identity(name: &str) -> bool {
+    ["impersonate-", "x-remote-", "x-forwarded-"]
+        .iter()
+        .any(|p| name.starts_with(p))
+        || matches!(name, "forwarded" | "x-real-ip")
+}
+
+/// Leaves the upstream one statement of who calls: the token that was checked, once, and the address the
+/// call came from. Nothing the agent wrote about either passes.
+fn own_claims_only(headers: &mut HeaderMap, token: &str, source: IpAddr) {
+    let claims: Vec<_> = headers
+        .keys()
+        .filter(|k| claims_identity(k.as_str()))
+        .cloned()
+        .collect();
+    for k in claims {
+        headers.remove(k);
+    }
+    // A second `Authorization` line must not reach a server that might read another one than we did.
+    if let Ok(mut v) = HeaderValue::from_str(&format!("Bearer {token}")) {
+        v.set_sensitive(true);
+        headers.insert(header::AUTHORIZATION, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&source.to_string()) {
+        headers.insert("x-forwarded-for", v);
+    }
+}
+
+#[cfg(test)]
+mod claims {
+    use super::*;
+
+    #[test]
+    fn nothing_the_agent_says_about_itself_reaches_the_api_server() {
+        let mut h = HeaderMap::new();
+        for (k, v) in [
+            ("authorization", "Bearer minted"),
+            ("authorization", "Bearer another"),
+            ("impersonate-user", "system:admin"),
+            ("impersonate-group", "system:masters"),
+            ("impersonate-extra-scopes", "x"),
+            ("x-remote-user", "system:admin"),
+            ("x-remote-group", "system:masters"),
+            ("x-remote-extra-a", "b"),
+            ("x-forwarded-for", "10.0.0.1"),
+            ("x-forwarded-for", "10.0.0.2"),
+            ("x-forwarded-host", "elsewhere"),
+            ("x-real-ip", "10.0.0.1"),
+            ("forwarded", "for=10.0.0.1"),
+            ("x-stream-protocol-version", "v4.channel.k8s.io"),
+            ("accept", "application/json"),
+        ] {
+            h.append(k, HeaderValue::from_static(v));
+        }
+        own_claims_only(&mut h, "minted", "203.0.113.7".parse().unwrap());
+        let all = |name: &str| h.get_all(name).iter().map(|v| v.to_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(all("authorization"), ["Bearer minted"]);
+        assert_eq!(all("x-forwarded-for"), ["203.0.113.7"]);
+        let mut left: Vec<&str> = h.keys().map(|k| k.as_str()).collect();
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            [
+                "accept",
+                "authorization",
+                "x-forwarded-for",
+                "x-stream-protocol-version"
+            ]
+        );
+    }
+}
+
+async fn forward(
+    State(p): State<Proxy>,
+    crate::guard::Source(source): crate::guard::Source,
+    mut req: Request,
+) -> Response {
     let Some((grant, uri)) = target(&p.upstream, req.uri()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -176,19 +256,15 @@ async fn forward(State(p): State<Proxy>, mut req: Request) -> Response {
     for h in HOP_BY_HOP {
         parts.headers.remove(h);
     }
-    if !upgrading {
+    // `Connection` can name further headers for the next hop to drop; only `upgrade` is ours to pass on.
+    if upgrading {
+        parts
+            .headers
+            .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    } else {
         parts.headers.remove(header::CONNECTION);
     }
-    // Impersonation stays with the token's own RBAC; the agent cannot claim another identity through us.
-    let impersonating: Vec<_> = parts
-        .headers
-        .keys()
-        .filter(|k| k.as_str().starts_with("impersonate-"))
-        .cloned()
-        .collect();
-    for k in impersonating {
-        parts.headers.remove(k);
-    }
+    own_claims_only(&mut parts.headers, &token, source);
     if let Some(host) = parts.uri.authority().map(|a| a.to_string())
         && let Ok(v) = HeaderValue::from_str(&host)
     {

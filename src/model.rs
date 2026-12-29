@@ -189,6 +189,9 @@ pub struct Request {
     pub revoked_at: Option<u64>,
     #[serde(default)]
     pub lease_id: Option<String>,
+    /// When OpenBao confirmed that the lease is gone, and with it the ServiceAccount and its binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_ended: Option<u64>,
     #[serde(default)]
     pub service_account: Option<String>,
     /// SHA-256 of the minted token, for the proxy; the token itself is not kept.
@@ -205,6 +208,13 @@ pub struct Request {
     /// the record. Absent on requests stored before this field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_ttl_secs: Option<u64>,
+}
+
+impl Request {
+    /// The grant ran out, and OpenBao has not confirmed yet that what it created for it is gone.
+    pub fn lease_left(&self) -> bool {
+        self.status == Status::Expired && self.lease_id.is_some() && self.lease_ended.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

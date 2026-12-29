@@ -26,6 +26,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
+    net::TcpStream,
     sync::{OwnedSemaphorePermit, Semaphore},
 };
 
@@ -47,6 +48,21 @@ pub struct Limiter {
     buckets: std::sync::Mutex<HashMap<(IpAddr, u64), (f64, Instant)>>,
 }
 
+/// One source, for everything that counts per source: an IPv4 address, or an IPv6 /64, since one host
+/// commands all of its /64.
+pub fn source_key(who: IpAddr) -> IpAddr {
+    match who {
+        IpAddr::V4(_) => who,
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => {
+                let s = a.segments();
+                IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+            }
+        },
+    }
+}
+
 impl Limiter {
     pub fn new(per_minute: u32) -> Self {
         Self {
@@ -56,18 +72,8 @@ impl Limiter {
         }
     }
 
-    /// One source for the limiter: an IPv4 address, or an IPv6 /64, since one host commands all of its /64.
     fn key(who: IpAddr) -> IpAddr {
-        match who {
-            IpAddr::V4(_) => who,
-            IpAddr::V6(a) => match a.to_ipv4_mapped() {
-                Some(v4) => IpAddr::V4(v4),
-                None => {
-                    let s = a.segments();
-                    IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
-                }
-            },
-        }
+        source_key(who)
     }
 
     /// Counts one call from `who`. `Err` holds the seconds after which the next call will pass.
@@ -269,26 +275,95 @@ impl<S: Send + Sync> FromRequestParts<S> for Source {
 /// How long a new connection has to finish its TLS handshake.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 
-/// An acceptor that admits a bounded number of connections at once; one more is closed at once. A slot is
-/// held from the moment the connection arrives (so a stalled handshake counts, and ends after ten seconds)
-/// until it closes.
+/// An acceptor that admits a bounded number of connections at once, and of those a bounded number from
+/// one source address; one more is closed at once. A slot is held from the moment the connection arrives
+/// (so a stalled handshake counts, and ends after ten seconds) until it closes.
 #[derive(Clone)]
 pub struct Capped<A> {
     inner: A,
     slots: Arc<Semaphore>,
+    /// Connections one source may hold at once; 0: as many as the listener takes.
+    per_source: usize,
+    by_source: Arc<std::sync::Mutex<HashMap<IpAddr, usize>>>,
+    /// Whether its connections are part of the connection metrics, which are about the listeners for
+    /// agents and approvers.
+    counted: bool,
 }
 
 impl<A> Capped<A> {
-    pub fn new(inner: A, connections: usize) -> Self {
+    pub fn new(inner: A, connections: usize, per_source: usize) -> Self {
         Self {
             inner,
             slots: Arc::new(Semaphore::new(connections)),
+            per_source,
+            by_source: Arc::default(),
+            counted: true,
         }
+    }
+
+    /// For the operators' listener: its connections are no part of the connection metrics.
+    pub fn uncounted(mut self) -> Self {
+        self.counted = false;
+        self
+    }
+
+    /// Counts one more connection from `peer`, unless that source holds its share already.
+    fn share(&self, peer: Option<IpAddr>) -> Result<Option<Share>, ()> {
+        let Some(source) = peer.filter(|_| self.per_source > 0).map(source_key) else {
+            return Ok(None);
+        };
+        let mut held = self.by_source.lock().unwrap_or_else(|e| e.into_inner());
+        let n = held.entry(source).or_insert(0);
+        if *n >= self.per_source {
+            return Err(());
+        }
+        *n += 1;
+        Ok(Some(Share {
+            source,
+            by_source: self.by_source.clone(),
+        }))
+    }
+}
+
+/// One connection of a source's share; given back when the connection is dropped.
+struct Share {
+    source: IpAddr,
+    by_source: Arc<std::sync::Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        let mut held = self.by_source.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = held.get_mut(&self.source) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.source);
+            }
+        }
+    }
+}
+
+/// What a listener accepts: a connection that can say where it comes from.
+pub trait Peer {
+    fn peer(&self) -> Option<IpAddr>;
+}
+
+impl Peer for TcpStream {
+    fn peer(&self) -> Option<IpAddr> {
+        self.peer_addr().ok().map(|a| a.ip().to_canonical())
+    }
+}
+
+#[cfg(test)]
+impl Peer for tokio::io::DuplexStream {
+    fn peer(&self) -> Option<IpAddr> {
+        Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
     }
 }
 
 impl<A, I, S> Accept<I, S> for Capped<A>
 where
+    I: Peer,
     A: Accept<I, S>,
     A::Future: Send + 'static,
     A::Stream: Send + 'static,
@@ -299,12 +374,21 @@ where
     type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send>>;
 
     fn accept(&self, stream: I, service: S) -> Self::Future {
+        // `stream` is dropped on a refusal, which closes the connection.
+        let refuse = |why: &'static str| -> Self::Future {
+            if self.counted {
+                metrics::global().connection_refused();
+            }
+            Box::pin(std::future::ready(Err(io::Error::other(why))))
+        };
         let Ok(permit) = self.slots.clone().try_acquire_owned() else {
-            metrics::global().connection_refused();
-            // `stream` is dropped here, which closes the connection.
-            return Box::pin(std::future::ready(Err(io::Error::other("too many connections"))));
+            return refuse("too many connections");
+        };
+        let Ok(share) = self.share(stream.peer()) else {
+            return refuse("too many connections from one source");
         };
         let accepting = self.inner.accept(stream, service);
+        let counted = self.counted;
         Box::pin(async move {
             let (stream, service) = tokio::time::timeout(HANDSHAKE, accepting)
                 .await
@@ -312,7 +396,9 @@ where
             let held = Held {
                 stream,
                 _slot: permit,
-                _open: metrics::global().connection(),
+                _share: share,
+                _open: counted.then(|| metrics::global().connection()),
+                opening: 0,
             };
             Ok((held, service))
         })
@@ -323,12 +409,52 @@ where
 pub struct Held<T> {
     stream: T,
     _slot: OwnedSemaphorePermit,
-    _open: metrics::Open,
+    _share: Option<Share>,
+    _open: Option<metrics::Open>,
+    /// How many of the first bytes read so far are those of `HTTP2_OPENING`; past its length: some other.
+    opening: usize,
+}
+
+/// How a client opens HTTP/2 without asking first. vibegrant speaks HTTP/1 only: no client of it needs
+/// HTTP/2 (TLS never offers it), and an HTTP/2 connection is not bound by the time limit on request
+/// headers, so it could stay open and idle. No HTTP/1 request begins like this.
+const HTTP2_OPENING: &[u8] = b"PRI ";
+
+/// How long the body of a call to the link API or the app may take to arrive. Such a body is small.
+pub const BODY_READ: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// Reads the whole body of a call before its handler runs, within `BODY_READ` and up to `MAX` bytes: a
+/// body that trickles in, or never ends, does not keep a connection. Not for the proxy, whose bodies are
+/// streams.
+pub async fn whole_body<const MAX: usize>(req: Request, next: Next) -> Response {
+    let (parts, body) = req.into_parts();
+    match tokio::time::timeout(BODY_READ, axum::body::to_bytes(body, MAX)).await {
+        Ok(Ok(bytes)) => next.run(Request::from_parts(parts, bytes.into())).await,
+        Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 impl<T: AsyncRead + Unpin> AsyncRead for Held<T> {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buf)
+        if self.opening > HTTP2_OPENING.len() {
+            return Pin::new(&mut self.stream).poll_read(cx, buf);
+        }
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.stream).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = read {
+            for byte in &buf.filled()[before..] {
+                if HTTP2_OPENING.get(self.opening) != Some(byte) {
+                    self.opening = HTTP2_OPENING.len() + 1;
+                    break;
+                }
+                self.opening += 1;
+                if self.opening == HTTP2_OPENING.len() {
+                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, "HTTP/2 is not spoken")));
+                }
+            }
+        }
+        read
     }
 }
 
@@ -555,11 +681,46 @@ mod tests {
         assert!(ClientAddr::new(&["10.0.0.0/8".into()], Some("bad header")).is_err());
     }
 
+    /// One source holds its share of a listener's connections at most, and gets a place back when one of
+    /// its connections closes. With 0 a source may hold all of them.
+    #[tokio::test]
+    async fn one_source_holds_a_share_of_the_connections() {
+        use axum_server::accept::DefaultAcceptor;
+        let pair = || tokio::io::duplex(8).0;
+        let capped = Capped::new(DefaultAcceptor::new(), 8, 2);
+        let first = capped.accept(pair(), ()).await.unwrap();
+        let _second = capped.accept(pair(), ()).await.unwrap();
+        assert!(capped.accept(pair(), ()).await.is_err(), "a third from one source");
+        // Another source still gets in.
+        assert!(capped.share(Some("203.0.113.9".parse().unwrap())).unwrap().is_some());
+        // One IPv6 /64 is one source.
+        let a = capped.share(Some("2001:db8::1".parse().unwrap())).unwrap();
+        let _b = capped.share(Some("2001:db8::2".parse().unwrap())).unwrap();
+        assert!(capped.share(Some("2001:db8::3".parse().unwrap())).is_err());
+        drop(a);
+        assert!(capped.share(Some("2001:db8::3".parse().unwrap())).is_ok());
+        drop(first);
+        assert!(capped.accept(pair(), ()).await.is_ok(), "the place was not given back");
+        assert!(
+            capped.by_source.lock().unwrap().len() <= 2,
+            "sources that left are forgotten"
+        );
+
+        let open = Capped::new(DefaultAcceptor::new(), 3, 0);
+        let _all: Vec<_> = [
+            open.accept(pair(), ()).await.unwrap(),
+            open.accept(pair(), ()).await.unwrap(),
+            open.accept(pair(), ()).await.unwrap(),
+        ]
+        .into();
+        assert!(open.accept(pair(), ()).await.is_err());
+    }
+
     /// F-23: connections beyond the cap are refused, and a slot is free again when its connection closes.
     #[tokio::test]
     async fn connections_are_capped() {
         use axum_server::accept::DefaultAcceptor;
-        let capped = Capped::new(DefaultAcceptor::new(), 2);
+        let capped = Capped::new(DefaultAcceptor::new(), 2, 0);
         let (a, _a) = tokio::io::duplex(8);
         let (b, _b) = tokio::io::duplex(8);
         let (c, _c) = tokio::io::duplex(8);

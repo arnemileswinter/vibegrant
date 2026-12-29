@@ -1,0 +1,13 @@
+# `cargo deny check advisories`: fails on a known vulnerability in any dependency, and on a direct
+# dependency that is unmaintained or yanked.
+[advisories]
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+    # Timing differences in crypto-bigint 0.5, which has no fixed release: the fix is in 0.7, which needs
+    # p256 0.14. It is reached only through P-256 for Web Push (the VAPID signature and the encryption of a
+    # notification); no key that guards access is computed with it. Goes with the move to p256 0.14.
+    { id = "RUSTSEC-2026-0387", reason = "no fixed crypto-bigint 0.5; only Web Push uses it" },
+    # Unmaintained, no defect named. It reads and prints durations ("15m") and nothing else.
+    { id = "RUSTSEC-2026-0542", reason = "unmaintained humantime; reads and prints durations only" },
+]

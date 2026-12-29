@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { again, approve, arm, cancelApprove, openLegend, toggleTip, closeLink, copyLink, done, keep, settle, shareLink, toggleEdit, toggleMore } from "./actions";
 import { Bar } from "./dock";
 import { Ago, Icon, Left, Ring } from "./icons";
-import { askedMore, clean, cutShort, kindRank, linkWord, keyText, nb, pastKey, pastWord, presets, riskOf, spanOf, whereText } from "./model";
+import { askedMore, clean, cutShort, kindRank, linkWord, keyShort, keyText, nb, pastKey, pastWord, presets, riskOf, spanOf, whereText } from "./model";
 import type { Kind, Link, Req } from "./model";
 import { ArmBtn, Asks, Btn, ConfirmBox, MarksBig, DiagramEl, EndWord, EntBlock, FailLine, FreshIcon, NoteBox, Sr, Stamp, Words, ageOf, freshAge, useFocusKept } from "./parts";
 import type { ArmLabels } from "./parts";
@@ -93,7 +93,7 @@ function Details({ r, u, kind, sel }: { r: Req; u: Ui; kind: Kind; sel: number }
       <Life r={r} kind={kind} sel={sel} />
       <dl class="facts">
         {(String(r.reason || "").length > 220 || kind === "live" || kind === "past") && <Fact label="Agent said"><Sr>(not checked by vibegrant) </Sr><span class="says-full">{clean(r.reason)}</span></Fact>}
-        <Fact label="Agent key"><span class="mono">{keyText(r.key_fingerprint)}</span><span class="sub">{mineLink(l) ? "The same agent shows the same key. Compare it with what your agent printed." : `The same agent shows the same key. ${l ? clean(l.created_by) : "The person who made the link"} can compare it with what their agent printed.`}</span></Fact>
+        <Fact label="Agent key"><span class="mono">{keyText(r.key_fingerprint)}</span><span class="sub">{mineLink(l) ? "The same agent shows the same key. Compare its start with what your agent printed." : `The same agent shows the same key. ${l ? clean(l.created_by) : "The person who made the link"} can compare it with what their agent printed.`}</span></Fact>
         {r.service_account && <Fact label="Runs as"><Word>{clean(r.service_account)}</Word><span class="sub">The Kubernetes service account made for this access.</span></Fact>}
         {l && <Fact label="Link">Made {at(l.created)} by <b class="word">{who(clean(l.created_by))}</b>. Offers <Word>{l.entitlements.map(clean).join(", ")}</Word>{`. ${l.used} of ${l.max_requests} requests used. `}<a class="btn fact-go" href={"#l=" + l.id} onClick={() => { try { history.replaceState(null, "", "#r=" + r.id); } catch { /* the address stays */ } }}>Link page</a></Fact>}
         {r.status === "pending" && <Fact label="Decide by">{at(r.created + 3600)}<span class="sub">A request that nobody decides ends after 1 hour.</span></Fact>}
@@ -213,6 +213,7 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
             <h2 class={"tk-what" + nb(r.entitlement)} id="t-r" data-x="1">{clean(r.entitlement)}</h2>{" "}
             {r.description ? <p class="tk-desc" id={"d-" + id} data-x="1">{clean(r.description)}</p> : <p class="tk-desc" id={"d-" + id}>Not in the catalogue any more</p>}
             {r.permissions && <p class="tk-allows" data-x="1">{clean(r.permissions)}</p>}
+            {(kind === "ask" || kind === "mine") && r.key_fingerprint && <p class="tk-key">Agent key <span class="mono" data-x="1">{keyShort(r.key_fingerprint)}</span><Sr>. Your agent printed the same if this request is its own.</Sr></p>}
             <span class="vh" id={"w-" + id}>{whereText(r)}. </span>
           </div>
           {time}

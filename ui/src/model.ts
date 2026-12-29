@@ -135,6 +135,8 @@ export const initialOf = (p: string | null | undefined): string => clean(p || "?
 export const period = (t: string): string => { const s = clean(t).trim(); return /[.!?]$/.test(s) ? s : s + "."; };
 /** A short name is never broken inside ("cluster-admin" stays whole); a very long one may wrap. */
 export const nb = (t: string): string => (String(t || "").length <= 22 ? " nb" : "");
+/** The start of the key's fingerprint, for the head of a request: short enough to compare by eye with what the agent printed. */
+export const keyShort = (fp: string): string => keyText(clean(fp || "").slice(0, 16));
 export function keyText(fp: string): string {
   const s = clean(fp || "");
   return /^[0-9a-f]+$/i.test(s) ? s.replace(/(.{4})(?=.)/g, "$1 ") : s;

@@ -45,6 +45,7 @@ provenance attestation (`gh attestation verify oci://ghcr.io/arnemileswinter/vib
 | `VG_RATE_SIGNIN` | `30` | Starts of a sign-in or an enrolment per minute, source address and person name; one source may start ten times as many across all names. `0` turns it off |
 | `VG_TRUSTED_PROXIES`, `VG_CLIENT_ADDR_HEADER` | none | Addresses or CIDRs of the proxies in front of vibegrant (comma-separated), and the header in which they name the client (for example `X-Forwarded-For`). Set both or neither |
 | `VG_MAX_CONNECTIONS` | `1024` | Connections open at once, per listener; one more is closed at once |
+| `VG_MAX_CONNECTIONS_PER_SOURCE` | a quarter of `VG_MAX_CONNECTIONS` | Of those, the connections one source address may hold (an IPv6 `/64` is one source); one more is closed at once. `0`: no bound per source |
 | `VG_METRICS_LISTEN` | none | An address for metrics and health answers (`/metrics`, `/livez`, `/readyz`), for example `0.0.0.0:9090`: plain HTTP, no sign-in. Unset, they are served nowhere. No other listener serves them; keep this one on the private network |
 
 The rate limits count per source address, which is the peer of the connection. Behind a proxy that is the
@@ -57,8 +58,24 @@ connection really comes through that proxy and the proxy sets the header itself 
 address directly can write any client address into the header and so escape the limits. A TLS-passthrough
 proxy cannot add a header; there the limits stay per proxy.
 
-A connection that does not send its request headers within 30 seconds is closed, also an idle kept-alive
-one. Streams in progress (exec, logs, watch) are not timed; they end with their grant.
+The share of connections per source always counts the peer of the connection, never a header. Behind any
+proxy that is the proxy: all clients together then get `VG_MAX_CONNECTIONS_PER_SOURCE` connections, each
+running `kubectl exec`, `logs -f` or watch holding one. Set it to what the proxy may open (`0`: the whole of
+`VG_MAX_CONNECTIONS`) and bound the connections per client at the proxy, which is the only place that sees
+them.
+
+vibegrant speaks HTTP/1.1 only; a connection that opens with HTTP/2 is closed. A connection that does not
+send its request headers within 30 seconds is closed, also an idle kept-alive one. The body of a call to a
+link or to the app has 10 seconds to arrive. Streams in progress through the proxy (exec, logs, watch) are
+not timed; they end with their grant.
+
+Without a link, a grant's token or a sign-in, the public listener answers these and nothing else: the page
+of the app and its files (`/`, `/app`, `/app/`, the script, the style sheet, the manifest, the icons, the
+service worker), the four calls that start and finish an enrolment and a sign-in (`/app/api/enrol/*`,
+`/app/api/login/*`), and `/app/api/logout`. A sign-in start answers every name alike, with passkey IDs: the
+real ones for a person who has passkeys, made-up ones that stay the same for any other name. With
+`VG_APP_LISTEN` all of that is on the app's listener, and the public one answers `404` to everything
+without a link or a token.
 
 ### kubectl through the proxy
 
@@ -82,6 +99,12 @@ answers there and at the root, so the proxy in front may strip the path before i
 it. The app reads the path from one tag that vibegrant writes into its page
 (`<meta name="vibegrant-root" content="/vibegrant/">`) and has no address of its own built in.
 
+A path does not separate vibegrant from what else the host serves. To a browser, every page of
+`https://example.org` is the same origin: a script on any of them can call the app's API with the session
+of a signed-in person, read the answers, and ask for a passkey check under the host's name. The cookie's
+path and the same-origin check do not stop that. Serve vibegrant under a path only on a host where you
+would trust every other page with an approval; otherwise give it a name of its own.
+
 vibegrant itself needs no Kubernetes permissions; OpenBao's Kubernetes engine creates and deletes the
 ServiceAccounts.
 
@@ -97,11 +120,11 @@ With `VG_METRICS_LISTEN` set, vibegrant answers on that address, and only there:
 
 | Metric | Labels | Meaning |
 |---|---|---|
-| `vibegrant_events_total` | `event` | Audit events by kind: `link_created`, `link_revoked`, `request_created`, `approved` (one per approval), `denied`, `lapsed` (a request nobody decided within the hour), `expired` (a grant whose time was up), `minted`, `delivered`, `revoke_requested`, `revoked`, `stream_cut`, `refused_ended` (a call with the token of a grant that has ended), `signed_in`, `session_ended`, `passkey_enrolled`, `passkey_removed`, `engine_reset` (`VG_BAO_ENGINE_RESET` at work), `push_subscribed`, `push_unsubscribed`; `other` for a kind that is not in this list |
+| `vibegrant_events_total` | `event` | Audit events by kind: `link_created`, `link_revoked`, `request_created`, `approved` (one per approval), `denied`, `lapsed` (a request nobody decided within the hour), `expired` (a grant whose time was up), `lease_ended` (OpenBao confirmed that such a grant's lease is gone), `minted`, `delivered`, `revoke_requested`, `revoked`, `stream_cut`, `refused_ended` (a call with the token of a grant that has ended), `signed_in`, `session_ended`, `passkey_enrolled`, `passkey_removed`, `engine_reset` (`VG_BAO_ENGINE_RESET` at work), `push_subscribed`, `push_unsubscribed`; `other` for a kind that is not in this list |
 | `vibegrant_mint_failures_total` | `fault` | Approvals after which OpenBao was reached and did not create the access: `credential` (the cluster refused the credential of OpenBao's Kubernetes engine), `engine`, `refused`, `denied`, `missing`, `unanswered`, `malformed`; `other` for a fault that is not in this list |
 | `vibegrant_engine_refused` | | `1` while the cluster refused the engine's credential and nothing has worked since, as this instance saw it; what the app shows to people who are signed in |
-| `vibegrant_revocations_pending` | | Revocations in force at the proxy that OpenBao has not completed yet |
-| `vibegrant_leases_unrevoked` | | Leases of no live grant that OpenBao has not revoked yet |
+| `vibegrant_revocations_pending` | | Revocations that OpenBao has not completed yet: the proxy has cut the grant off, its ServiceAccount is still there |
+| `vibegrant_leases_unrevoked` | | Leases of no live grant that OpenBao has not confirmed gone: of grants whose time is up, and of mints that could not be recorded |
 | `vibegrant_openbao_calls_total` | `op`, `outcome` | Calls to OpenBao. `op`: `login`, `kv_read`, `kv_write`, `kv_list`, `kv_delete`, `mint`, `revoke`, `engine_reset`. `outcome`: `ok`, `conflict` (a check-and-set write that starts over), `denied` (403), `refused` (another 4xx), `failed` (5xx, a sealed OpenBao among them), `unreachable` (no answer) |
 | `vibegrant_openbao_call_seconds` | `op` | Histogram of the time those calls took |
 | `vibegrant_proxied_requests_total` | `code` | Calls forwarded to the API server, by class of the answer's status (`2xx` to `5xx`; no answer from the API server counts as `5xx`) |
@@ -156,8 +179,10 @@ groups:
 ```
 
 vibegrant lists its storage once a minute, so the last rule also fires when nobody asks for anything. The
-gauges of revocations and leases are this instance's memory: a restart starts them at zero, while the sweep
-goes on with the revocations that the records in OpenBao name.
+gauges of revocations and leases count what the records in OpenBao name, read at start and at every sweep:
+a restart does not set them to zero, and they fall only when OpenBao has confirmed that a lease is gone.
+
+The listener takes 16 connections at once, enough for a scraper and the probes of a kubelet.
 
 ### Catalogue
 
@@ -217,6 +242,26 @@ bao write vibegrant-kv/config max_versions=1      # then VG_BAO_KV_MOUNT=vibegra
 ```
 
 A TTL is at least 10 minutes, in whole seconds: Kubernetes issues no shorter token.
+
+The first rule of the policy lets vibegrant choose, per mint, whether a role is bound in one namespace or
+across the cluster (`cluster_role_binding`). The catalogue decides that for every request, but OpenBao would
+also accept the other choice from a vibegrant that was taken over: a role meant for one namespace, bound
+cluster-wide. For every role of an entitlement that is not `cluster_wide`, add a rule that refuses it (the
+longer path wins over the one with `*`):
+
+```hcl
+path "kubernetes/creds/vibegrant-shop" {
+  capabilities = ["update"]
+  denied_parameters = { "cluster_role_binding" = [true] }
+}
+```
+
+Whoever can read vibegrant's KV path holds what vibegrant holds: the private key of its TLS certificate and
+of its ACME account, the key that signs its push notifications, every phone's push address and keys, and
+enrolment codes that are not spent yet (with one, a passkey of their own under that person's name). Passkeys
+are public keys, and a kubeconfig in a request is encrypted to its agent. Nobody but vibegrant and the
+administrator who enrols people needs that path. Use an `https` address for `VG_BAO_ADDR` unless OpenBao is
+reached over a link that is private by other means: vibegrant's token and all of the above travel over it.
 
 With only `kubernetes_host` set, the engine acts as OpenBao's own ServiceAccount, with the token and the CA
 that are mounted into OpenBao's pod. That ServiceAccount needs the rights to create and delete what a grant
@@ -344,7 +389,9 @@ An OpenBao whose engine takes up the replaced token needs none of them. No relea
 Grants still end on time while the engine's credential is refused: the proxy stops serving them, and the
 token ends by itself. What stays behind is the ServiceAccount and its binding, until OpenBao can delete them.
 vibegrant asks OpenBao to revoke the lease of every grant that ends, and keeps asking each minute while that
-fails (until vibegrant restarts; OpenBao retries on its own as well). To see what is left:
+fails, also after a restart: the grant's record says `lease_ended` once OpenBao has confirmed it, and a record
+without it is kept and retried however old it is. A lease that was minted and could not be recorded is kept
+in `state/leases` in vibegrant's storage until it is revoked. To see what is left:
 
 ```sh
 bao list sys/leases/lookup/kubernetes/creds/vibegrant-read     # leases that have not ended

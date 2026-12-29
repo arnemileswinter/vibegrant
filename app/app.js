@@ -545,6 +545,7 @@
     return /[.!?]$/.test(s3) ? s3 : s3 + ".";
   };
   var nb = (t3) => String(t3 || "").length <= 22 ? " nb" : "";
+  var keyShort = (fp) => keyText(clean(fp || "").slice(0, 16));
   function keyText(fp) {
     const s3 = clean(fp || "");
     return /^[0-9a-f]+$/i.test(s3) ? s3.replace(/(.{4})(?=.)/g, "$1 ") : s3;
@@ -2738,7 +2739,7 @@
         ] }),
         /* @__PURE__ */ a3(Fact, { label: "Agent key", children: [
           /* @__PURE__ */ a3("span", { class: "mono", children: keyText(r3.key_fingerprint) }),
-          /* @__PURE__ */ a3("span", { class: "sub", children: mineLink(l3) ? "The same agent shows the same key. Compare it with what your agent printed." : `The same agent shows the same key. ${l3 ? clean(l3.created_by) : "The person who made the link"} can compare it with what their agent printed.` })
+          /* @__PURE__ */ a3("span", { class: "sub", children: mineLink(l3) ? "The same agent shows the same key. Compare its start with what your agent printed." : `The same agent shows the same key. ${l3 ? clean(l3.created_by) : "The person who made the link"} can compare it with what their agent printed.` })
         ] }),
         r3.service_account && /* @__PURE__ */ a3(Fact, { label: "Runs as", children: [
           /* @__PURE__ */ a3(Word, { children: clean(r3.service_account) }),
@@ -2914,6 +2915,11 @@
             " ",
             r3.description ? /* @__PURE__ */ a3("p", { class: "tk-desc", id: "d-" + id, "data-x": "1", children: clean(r3.description) }) : /* @__PURE__ */ a3("p", { class: "tk-desc", id: "d-" + id, children: "Not in the catalogue any more" }),
             r3.permissions && /* @__PURE__ */ a3("p", { class: "tk-allows", "data-x": "1", children: clean(r3.permissions) }),
+            (kind2 === "ask" || kind2 === "mine") && r3.key_fingerprint && /* @__PURE__ */ a3("p", { class: "tk-key", children: [
+              "Agent key ",
+              /* @__PURE__ */ a3("span", { class: "mono", "data-x": "1", children: keyShort(r3.key_fingerprint) }),
+              /* @__PURE__ */ a3(Sr, { children: ". Your agent printed the same if this request is its own." })
+            ] }),
             /* @__PURE__ */ a3("span", { class: "vh", id: "w-" + id, children: [
               whereText(r3),
               ". "

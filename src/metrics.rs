@@ -25,7 +25,7 @@ use tracing::field::{Field, Visit};
 use crate::state::Shared;
 
 /// The audit events that are counted by name; any other kind counts as `other`.
-const EVENTS: [&str; 20] = [
+const EVENTS: [&str; 21] = [
     "link_created",
     "link_revoked",
     "request_created",
@@ -33,6 +33,7 @@ const EVENTS: [&str; 20] = [
     "denied",
     "lapsed",
     "expired",
+    "lease_ended",
     "minted",
     "delivered",
     "revoke_requested",
@@ -238,12 +239,12 @@ impl Default for Metrics {
         );
         registry.register(
             "vibegrant_revocations_pending",
-            "Revocations in force at the proxy that OpenBao has not completed yet",
+            "Revocations that OpenBao has not completed yet",
             revocations_pending.clone(),
         );
         registry.register(
             "vibegrant_leases_unrevoked",
-            "Leases of no live grant that OpenBao has not revoked yet",
+            "Leases of no live grant that OpenBao has not confirmed gone",
             leases_unrevoked.clone(),
         );
         registry.register(

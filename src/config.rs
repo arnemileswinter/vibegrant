@@ -46,6 +46,8 @@ pub struct Settings {
     pub client_addr_header: Option<String>,
     /// Connections open at once, per listener.
     pub max_connections: usize,
+    /// Of those, the connections one source address may hold; 0: no bound of its own.
+    pub max_connections_per_source: usize,
     /// An address for metrics and health answers, plain HTTP. Unset: they are served nowhere.
     pub metrics_listen: Option<String>,
 }
@@ -78,6 +80,9 @@ impl Settings {
             "off" => Tls::Off,
             other => bail!("VG_TLS: {other} is neither acme nor off"),
         };
+        let max_connections: usize = var("VG_MAX_CONNECTIONS", Some("1024"))?
+            .parse()
+            .context("VG_MAX_CONNECTIONS")?;
         Ok(Self {
             public_url,
             listen: var("VG_LISTEN", Some("0.0.0.0:8443"))?,
@@ -122,9 +127,11 @@ impl Settings {
                 .filter(|p| !p.is_empty())
                 .collect(),
             client_addr_header: std::env::var("VG_CLIENT_ADDR_HEADER").ok().filter(|s| !s.is_empty()),
-            max_connections: var("VG_MAX_CONNECTIONS", Some("1024"))?
-                .parse()
-                .context("VG_MAX_CONNECTIONS")?,
+            max_connections,
+            max_connections_per_source: match std::env::var("VG_MAX_CONNECTIONS_PER_SOURCE") {
+                Ok(v) if !v.is_empty() => v.parse().context("VG_MAX_CONNECTIONS_PER_SOURCE")?,
+                _ => (max_connections / 4).max(1),
+            },
             metrics_listen: std::env::var("VG_METRICS_LISTEN").ok().filter(|s| !s.is_empty()),
         })
     }
@@ -311,6 +318,7 @@ pub(crate) mod tests {
             trusted_proxies: vec![],
             client_addr_header: None,
             max_connections: 1024,
+            max_connections_per_source: 256,
             metrics_listen: None,
         }
     }

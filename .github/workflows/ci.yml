@@ -25,3 +25,18 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - run: nix flake check -L
+
+  # Outside `nix flake check`, whose builds have no network: the advisory database and the npm registry.
+  supply:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: No dependency with a known vulnerability
+        run: nix shell --inputs-from . nixpkgs#cargo nixpkgs#cargo-deny -c cargo deny check advisories
+      - name: app/ is what ui/ builds
+        run: nix shell --inputs-from . nixpkgs#nodejs -c sh -c 'cd ui && npm ci && npx tsc --noEmit && npm run check-built'

@@ -26,6 +26,9 @@ const ORIGIN: &str = "https://grant.example.org";
 const RP_ID: &str = "grant.example.org";
 const CODE: &str = "0123456789abcdef";
 
+#[path = "hardening_more.rs"]
+mod more;
+
 /// The app as `main` serves it: its routes behind the header layer.
 async fn serve_app(s: &Shared) -> String {
     serve_app_with_sessions(s).await.0
@@ -390,6 +393,7 @@ async fn with_the_setting_the_engine_reads_its_credential_again_and_the_mint_is_
     rec.expires = Some(now() - 1);
     s.bao.put(&key, &rec).await.unwrap();
     mock.lock().unwrap().fail_revoke = true;
+    s.a_minute_passes_for_the_engine();
     s.sweep().await.unwrap();
     assert_eq!(mock.lock().unwrap().resets, 2);
     assert_eq!(mock.lock().unwrap().revoked, ["kubernetes/creds/vibegrant-read/2"]);
@@ -1332,7 +1336,7 @@ async fn a_silent_connection_is_closed() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let handle = axum_server::Handle::new();
     let mut server = axum_server::bind("127.0.0.1:0".parse().unwrap())
-        .acceptor(guard::Capped::new(axum_server::accept::DefaultAcceptor::new(), 8))
+        .acceptor(guard::Capped::new(axum_server::accept::DefaultAcceptor::new(), 8, 0))
         .handle(handle.clone());
     server
         .http_builder()
