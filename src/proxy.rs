@@ -26,7 +26,10 @@ use hyper_util::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::state::{Shared, event};
+use crate::{
+    ended,
+    state::{Shared, event},
+};
 
 #[derive(Clone)]
 pub struct Proxy {
@@ -154,6 +157,11 @@ async fn forward(State(p): State<Proxy>, mut req: Request) -> Response {
         .unwrap_or("")
         .to_owned();
     let Some(live) = p.s.authorize(&grant, &token).await else {
+        // Whoever holds the token of a grant that ended held that grant: telling them tells nobody else.
+        if p.s.has_ended(&grant, &token).await {
+            event!("refused_ended", request = grant);
+            return ended::answer();
+        }
         // Unknown grant and wrong token look the same: nothing answers without a valid grant.
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -244,6 +252,204 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+    use crate::{
+        model::now,
+        state::security_regressions::{ask, setup_with},
+    };
+
+    /// What reached the stand-in for the API server: path and query, and the `Authorization` header.
+    type Seen = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    /// A stand-in for the API server, with TLS as the proxy demands it. Returns its address, the file with
+    /// its certificate and what it saw.
+    async fn api_server() -> (String, std::path::PathBuf, Seen) {
+        use openssl::{
+            asn1::Asn1Time,
+            hash::MessageDigest,
+            pkey::PKey,
+            rsa::Rsa,
+            x509::{X509, X509NameBuilder, extension::SubjectAlternativeName},
+        };
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+        let mut cert = X509::builder().unwrap();
+        cert.set_version(2).unwrap();
+        cert.set_subject_name(&name).unwrap();
+        cert.set_issuer_name(&name).unwrap();
+        cert.set_pubkey(&key).unwrap();
+        cert.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        cert.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
+        let san = SubjectAlternativeName::new()
+            .dns("localhost")
+            .build(&cert.x509v3_context(None, None))
+            .unwrap();
+        cert.append_extension(san).unwrap();
+        cert.sign(&key, MessageDigest::sha256()).unwrap();
+        let cert = cert.build();
+        let ca = std::env::temp_dir().join(format!(
+            "vibegrant-proxy-{}-{}.pem",
+            std::process::id(),
+            crate::model::random_token(6)
+        ));
+        std::fs::write(&ca, cert.to_pem().unwrap()).unwrap();
+
+        let seen = Seen::default();
+        let record = seen.clone();
+        let app = Router::new().fallback(move |req: Request| {
+            let record = record.clone();
+            async move {
+                let auth = req.headers().get(header::AUTHORIZATION);
+                let auth = auth.and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+                record.lock().unwrap().push((req.uri().to_string(), auth));
+                axum::Json(serde_json::json!({ "kind": "CronJob" }))
+            }
+        });
+        let tls = axum_server::tls_rustls::RustlsConfig::from_der(
+            vec![cert.to_der().unwrap()],
+            key.private_key_to_pkcs8().unwrap(),
+        )
+        .await
+        .unwrap();
+        let handle = axum_server::Handle::new();
+        let server = axum_server::bind_rustls("127.0.0.1:0".parse().unwrap(), tls).handle(handle.clone());
+        tokio::spawn(async move { server.serve(app.into_make_service()).await.unwrap() });
+        let port = handle.listening().await.unwrap().port();
+        (format!("https://localhost:{port}"), ca, seen)
+    }
+
+    /// The proxy as `main` serves it, in front of `api_server`, with one live grant of the token `tok-1`.
+    /// Returns the proxy's address, the grant's ID, the state and what the API server saw.
+    async fn proxy_with_a_grant(public_url: &str) -> (String, String, Shared, Seen) {
+        let (kube_api, ca, seen) = api_server().await;
+        let (s, _mock) = setup_with(|settings| {
+            settings.public_url = public_url.parse().unwrap();
+            settings.kube_api = kube_api;
+            settings.kube_ca = ca.clone();
+        })
+        .await;
+        let router = routes(s.clone()).unwrap().fallback(|| async { StatusCode::NOT_FOUND });
+        let _ = std::fs::remove_file(ca);
+        let router = crate::under_root(router, &s.settings.root());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+
+        let secret = s
+            .create_link("alice", vec!["read".into()], 1, Duration::from_secs(900))
+            .await
+            .unwrap();
+        let r = s
+            .create_request(&secret, ask("read", "", Duration::from_secs(3600)))
+            .await
+            .unwrap();
+        s.approve(&r.id, "alice", r.grant.clone()).await.unwrap();
+        (format!("http://{addr}"), r.id, s, seen)
+    }
+
+    async fn get(url: String, token: &str) -> reqwest::Response {
+        let mut req = reqwest::Client::new().get(url);
+        if !token.is_empty() {
+            req = req.bearer_auth(token);
+        }
+        req.send().await.unwrap()
+    }
+
+    /// The holder of an ended grant's token is told that the grant has ended, in the form kubectl prints.
+    /// Everybody else gets the answer of a path that does not exist, as before.
+    #[tokio::test]
+    async fn the_token_of_an_ended_grant_is_told_so_and_nobody_else() {
+        let (base, id, s, seen) = proxy_with_a_grant("https://grant.example.org").await;
+        let call = |grant: &str, token: &'static str| get(format!("{base}/k8s/{grant}/api/v1/pods"), token);
+        let told = |r: reqwest::Response| async move {
+            assert_eq!(r.status(), 401);
+            assert_eq!(r.headers()["content-type"], "application/json");
+            let status: serde_json::Value = r.json().await.unwrap();
+            assert_eq!(
+                (&status["kind"], &status["reason"], &status["code"]),
+                (&"Status".into(), &"Unauthorized".into(), &401.into())
+            );
+            assert_eq!(status["message"], ended::MESSAGE);
+        };
+
+        assert_eq!(call(&id, "tok-1").await.status(), 200);
+        assert_eq!(call(&id, "tok-2").await.status(), 404, "a live grant, another token");
+
+        s.revoke(&id, "alice").await.unwrap();
+        told(call(&id, "tok-1").await).await;
+        // Without the token itself an ended grant is like one that never was.
+        for (grant, token) in [(id.as_str(), "tok-2"), (id.as_str(), ""), ("AAAAAAAAAAAAAAAA", "tok-1")] {
+            let r = call(grant, token).await;
+            assert_eq!(r.status(), 404, "{grant} {token}");
+            assert_eq!(r.text().await.unwrap(), "");
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "only the live grant's call was forwarded"
+        );
+
+        // A restart knows it from the grant's record.
+        s.ended.forget_before(u64::MAX);
+        assert_eq!(call(&id, "tok-1").await.status(), 404);
+        s.reload_live().await.unwrap();
+        told(call(&id, "tok-1").await).await;
+
+        // A day after its end it is forgotten.
+        s.ended.forget_before(now() + ended::REMEMBERED_SECS + 1);
+        assert_eq!(call(&id, "tok-1").await.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn a_grant_whose_time_is_up_is_told_so_before_and_after_the_sweep() {
+        let (base, id, s, _seen) = proxy_with_a_grant("https://grant.example.org").await;
+        let call = |token: &'static str| get(format!("{base}/k8s/{id}/api/v1/pods"), token);
+        s.live.lock().await.get_mut(&id).unwrap().expires = now() - 1;
+        assert_eq!(call("tok-1").await.status(), 401);
+        assert_eq!(call("tok-2").await.status(), 404);
+        s.sweep().await.unwrap();
+        assert!(!s.live.lock().await.contains_key(&id));
+        assert_eq!(call("tok-1").await.status(), 401);
+        assert_eq!(call("tok-2").await.status(), 404);
+    }
+
+    /// kubectl builds the address of a typed call and of discovery below the kubeconfig's `server`, which
+    /// is `<public URL>/k8s/<grant>`. For `kubectl get --raw <path>` it replaces the whole path of `server`
+    /// with `<path>`, so the grant is no longer named and the call is one without a grant. The path that
+    /// works is the one with the path of `server` written in front.
+    #[tokio::test]
+    async fn kubectl_raw_paths_need_the_path_of_the_server_in_front() {
+        for (public_url, root) in [
+            ("https://grant.example.org", ""),
+            ("https://grant.example.org/vibegrant", "/vibegrant"),
+        ] {
+            let (base, id, _s, seen) = proxy_with_a_grant(public_url).await;
+            let cronjob = "/apis/batch/v1/namespaces/shop/cronjobs/nightly";
+            let forwarded = |path: String| {
+                let seen = seen.clone();
+                let url = format!("{base}{path}");
+                async move {
+                    let before = seen.lock().unwrap().len();
+                    let status = get(url, "tok-1").await.status().as_u16();
+                    let new = seen.lock().unwrap()[before..].to_vec();
+                    (status, new)
+                }
+            };
+            let reached = |path: &str| (200, vec![(path.to_owned(), "Bearer tok-1".to_owned())]);
+
+            // `kubectl get cronjob -n shop nightly`: discovery, then the object.
+            for path in ["/api?timeout=32s", "/apis?timeout=32s", cronjob] {
+                assert_eq!(forwarded(format!("{root}/k8s/{id}{path}")).await, reached(path));
+            }
+            // `kubectl get --raw /apis/batch/...`: the grant is not in what kubectl sends.
+            assert_eq!(forwarded(cronjob.to_owned()).await, (404, vec![]));
+            // `kubectl get --raw <path of server>/apis/batch/...`.
+            assert_eq!(forwarded(format!("{root}/k8s/{id}{cronjob}")).await, reached(cronjob));
+        }
+    }
 
     /// F-21: the path and query reach the API server as the client wrote them.
     #[test]

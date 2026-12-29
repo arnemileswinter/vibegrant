@@ -45,6 +45,7 @@ provenance attestation (`gh attestation verify oci://ghcr.io/arnemileswinter/vib
 | `VG_RATE_SIGNIN` | `30` | Starts of a sign-in or an enrolment per minute, source address and person name; one source may start ten times as many across all names. `0` turns it off |
 | `VG_TRUSTED_PROXIES`, `VG_CLIENT_ADDR_HEADER` | none | Addresses or CIDRs of the proxies in front of vibegrant (comma-separated), and the header in which they name the client (for example `X-Forwarded-For`). Set both or neither |
 | `VG_MAX_CONNECTIONS` | `1024` | Connections open at once, per listener; one more is closed at once |
+| `VG_METRICS_LISTEN` | none | An address for metrics and health answers (`/metrics`, `/livez`, `/readyz`), for example `0.0.0.0:9090`: plain HTTP, no sign-in. Unset, they are served nowhere. No other listener serves them; keep this one on the private network |
 
 The rate limits count per source address, which is the peer of the connection. Behind a proxy that is the
 proxy, so everybody who comes through it shares the limits: sign-in starts are counted per name for that
@@ -59,6 +60,20 @@ proxy cannot add a header; there the limits stay per proxy.
 A connection that does not send its request headers within 30 seconds is closed, also an idle kept-alive
 one. Streams in progress (exec, logs, watch) are not timed; they end with their grant.
 
+### kubectl through the proxy
+
+The kubeconfig's `server` is `<public URL>/k8s/<request id>`. Typed commands and discovery are built below that
+address. `kubectl get --raw <path>` replaces the whole path of `server` with `<path>`, so the call no longer
+names its grant and gets the `404` of any call without one. The path of `server` goes in front:
+`kubectl get --raw /k8s/<request id>/apis/batch/v1/namespaces/shop/cronjobs`. The link's instructions say so.
+
+For a day after a grant has ended (its time is up, or it was revoked), the proxy answers a call that carries
+that grant's own token with `401` and a Kubernetes `Status`, "this grant has ended; ask for a new one through a
+new link", which `kubectl` prints as `You must be logged in to the server (...)`. Where `kubectl` first asks for
+the API groups it prints its own text for a `401` instead. Any other call to a grant that has ended, with no
+token or another one, gets `404` like a grant that never was. vibegrant keeps the SHA-256 of the token for
+this, in memory, as the grant's record in OpenBao does.
+
 ### Serving under a path
 
 `VG_PUBLIC_URL` may have a path, for example `https://example.org/vibegrant`. Links, the proxy address in the
@@ -69,6 +84,80 @@ it. The app reads the path from one tag that vibegrant writes into its page
 
 vibegrant itself needs no Kubernetes permissions; OpenBao's Kubernetes engine creates and deletes the
 ServiceAccounts.
+
+### Metrics and health
+
+With `VG_METRICS_LISTEN` set, vibegrant answers on that address, and only there:
+
+- `/livez`: `200` while the process runs.
+- `/readyz`: `200` when OpenBao is reachable, unsealed, and accepts vibegrant's login and a read of its
+  storage; `503` otherwise, with the reason in the log. An answer stands for five seconds, so however often it
+  is probed, OpenBao is asked once in that time.
+- `/metrics`: OpenMetrics text, as Prometheus scrapes it.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `vibegrant_events_total` | `event` | Audit events by kind: `link_created`, `link_revoked`, `request_created`, `approved` (one per approval), `denied`, `lapsed` (a request nobody decided within the hour), `expired` (a grant whose time was up), `minted`, `delivered`, `revoke_requested`, `revoked`, `stream_cut`, `refused_ended` (a call with the token of a grant that has ended), `signed_in`, `session_ended`, `passkey_enrolled`, `passkey_removed`, `engine_reset` (`VG_BAO_ENGINE_RESET` at work), `push_subscribed`, `push_unsubscribed`; `other` for a kind that is not in this list |
+| `vibegrant_mint_failures_total` | `fault` | Approvals after which OpenBao was reached and did not create the access: `credential` (the cluster refused the credential of OpenBao's Kubernetes engine), `engine`, `refused`, `denied`, `missing`, `unanswered`, `malformed`; `other` for a fault that is not in this list |
+| `vibegrant_engine_refused` | | `1` while the cluster refused the engine's credential and nothing has worked since, as this instance saw it; what the app shows to people who are signed in |
+| `vibegrant_revocations_pending` | | Revocations in force at the proxy that OpenBao has not completed yet |
+| `vibegrant_leases_unrevoked` | | Leases of no live grant that OpenBao has not revoked yet |
+| `vibegrant_openbao_calls_total` | `op`, `outcome` | Calls to OpenBao. `op`: `login`, `kv_read`, `kv_write`, `kv_list`, `kv_delete`, `mint`, `revoke`, `engine_reset`. `outcome`: `ok`, `conflict` (a check-and-set write that starts over), `denied` (403), `refused` (another 4xx), `failed` (5xx, a sealed OpenBao among them), `unreachable` (no answer) |
+| `vibegrant_openbao_call_seconds` | `op` | Histogram of the time those calls took |
+| `vibegrant_proxied_requests_total` | `code` | Calls forwarded to the API server, by class of the answer's status (`2xx` to `5xx`; no answer from the API server counts as `5xx`) |
+| `vibegrant_signin_failures_total` | | Sign-ins whose passkey answer was not accepted |
+| `vibegrant_rate_limited_total` | `route` | Calls answered `429`: `link`, `signin` |
+| `vibegrant_connections` | | Connections open on the public and the app listener |
+| `vibegrant_connections_refused_total` | | Connections closed on arrival because a listener was full (`VG_MAX_CONNECTIONS`) |
+| `vibegrant_grants_live` | | Grants the proxy serves |
+
+Every label value is one of the fixed words above: no name of a person, no key, no ID of a link, request or
+lease, no path and no address. The listener has no sign-in and no TLS; admit only the monitoring and the
+kubelet to it (a NetworkPolicy, or a loopback address with a sidecar).
+
+```yaml
+# The container
+env:
+  - name: VG_METRICS_LISTEN
+    value: "0.0.0.0:9090"
+ports:
+  - name: metrics
+    containerPort: 9090
+livenessProbe:
+  httpGet: { path: /livez, port: metrics }
+readinessProbe:
+  httpGet: { path: /livez, port: metrics }
+```
+
+A pod that is not ready is taken out of its Service, and with it the proxy that agents with a live grant go
+through. Grants run on to their end while OpenBao is away, so the probes above ask `/livez` and `/readyz` is
+left to the monitoring. Probe `/readyz` for readiness only where an instance without OpenBao should get no
+calls at all.
+
+```yaml
+# Prometheus
+scrape_configs:
+  - job_name: vibegrant
+    static_configs:
+      - targets: ["vibegrant.vibegrant.svc:9090"]
+
+# Rules
+groups:
+  - name: vibegrant
+    rules:
+      - alert: VibegrantCannotCreateAccess
+        expr: increase(vibegrant_mint_failures_total[15m]) > 0 or vibegrant_engine_refused == 1
+      - alert: VibegrantCannotRemoveAccess
+        expr: vibegrant_revocations_pending + vibegrant_leases_unrevoked > 0
+        for: 15m
+      - alert: VibegrantWithoutOpenBao
+        expr: sum(rate(vibegrant_openbao_calls_total{op="kv_list", outcome=~"unreachable|failed|denied"}[5m])) > 0
+        for: 5m
+```
+
+vibegrant lists its storage once a minute, so the last rule also fires when nobody asks for anything. The
+gauges of revocations and leases are this instance's memory: a restart starts them at zero, while the sweep
+goes on with the revocations that the records in OpenBao name.
 
 ### Catalogue
 

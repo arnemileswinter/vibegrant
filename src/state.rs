@@ -19,6 +19,7 @@ use webauthn_rs::{
 use crate::{
     bao::{self, Bao, Conflict, EngineFault, MintFailed, Minted},
     config::{Catalogue, Settings},
+    ended::Ended,
     guard::Limits,
     model::*,
     push::{self, Vapid},
@@ -143,6 +144,8 @@ pub struct State {
     http: reqwest::Client,
     /// Grant ID -> live grant, for the proxy. Rebuilt from KV at start.
     pub live: Mutex<HashMap<String, Live>>,
+    /// Grants that left `live` a short while ago, for the proxy's answer to their tokens.
+    pub ended: Ended,
     /// One decision at a time (approve, deny, revoke, close a link, the sweep), so that two approvals do not
     /// both mint. It is taken only by signed-in approvers and the sweep, never on a path that needs no
     /// sign-in. Every write is check-and-set as well, so a writer outside this process is noticed too.
@@ -248,6 +251,7 @@ impl State {
             vapid,
             decoys,
             live: Mutex::new(HashMap::new()),
+            ended: Ended::default(),
             decide: Mutex::new(()),
             unrecorded: Mutex::new(HashMap::new()),
             orphans: Mutex::new(vec![]),
@@ -264,6 +268,14 @@ impl State {
         // A copy: no lock is held while OpenBao is read.
         let unrecorded: HashSet<String> = self.unrecorded.lock().await.keys().cloned().collect();
         for r in self.requests().await? {
+            let ended = match r.status {
+                Status::Revoking | Status::Revoked => r.revoked_at,
+                Status::Expired => r.expires,
+                _ => None,
+            };
+            if let (Some(h), Some(at)) = (&r.token_hash, ended) {
+                self.ended.note(&r.id, h, at);
+            }
             if r.status == Status::Approved
                 && !unrecorded.contains(&r.id)
                 && let (Some(h), Some(exp)) = (r.token_hash.clone(), r.expires)
@@ -271,6 +283,7 @@ impl State {
                 live.insert(r.id.clone(), Live::new(r.id, r.grant.entitlement, h, exp));
             }
         }
+        self.ended.forget_before(now());
         *self.live.lock().await = live;
         Ok(())
     }
@@ -280,6 +293,7 @@ impl State {
         match self.live.lock().await.remove(id) {
             Some(l) => {
                 l.cut.send_replace(true);
+                self.ended.note(id, &l.token_hash, now());
                 true
             }
             None => false,
@@ -292,6 +306,12 @@ impl State {
     /// It says what was seen, not what is: nothing asks the engine in between.
     pub fn engine_refused(&self) -> Option<(u64, u64)> {
         self.engine.lock().expect("engine state").refused
+    }
+
+    /// What is waiting to be finished, for the metrics: revocations in force at the proxy that are not
+    /// recorded yet, and leases that no live grant names and that OpenBao has not revoked yet.
+    pub async fn waiting(&self) -> (usize, usize) {
+        (self.unrecorded.lock().await.len(), self.orphans.lock().await.len())
     }
 
     fn engine_failed(&self, fault: EngineFault, lease: Option<&str>) {
@@ -1025,6 +1045,7 @@ impl State {
                 Some(_) => {
                     if let Some(l) = live.remove(id.as_str()) {
                         l.cut.send_replace(true);
+                        self.ended.note(id.as_str(), &l.token_hash, now());
                     }
                     true
                 }
@@ -1103,6 +1124,16 @@ impl State {
         ok.then(|| l.clone())
     }
 
+    /// Whether `token` is the token of `grant` and that grant has ended: revoked, or its time is up. Then,
+    /// and only then, the proxy may say so. A caller without the token learns nothing about the grant.
+    pub async fn has_ended(&self, grant: &str, token: &str) -> bool {
+        let hash = sha256_hex(token.as_bytes());
+        match self.live.lock().await.get(grant) {
+            Some(l) => l.expires <= now() && openssl::memcmp::eq(l.token_hash.as_bytes(), hash.as_bytes()),
+            None => self.ended.knows(grant, &hash, now()),
+        }
+    }
+
     /// Marks one request expired if, read again now and under the lock, it still is.
     async fn expire(&self, id: &RequestId) -> Result<()> {
         let lease = {
@@ -1119,7 +1150,7 @@ impl State {
             r.status = Status::Expired;
             r.sealed = None;
             match self.store(&r, version).await {
-                Ok(_) => event!("expired", request = id),
+                Ok(_) => event!("expired", request = id, of = if ended { "grant" } else { "request" }),
                 // It changed in this very moment; the next sweep looks again.
                 Err(e) if e.is::<Conflict>() => return Ok(()),
                 Err(e) => return Err(e),
@@ -1176,13 +1207,15 @@ impl State {
     /// what is pending on closed links, and forgets old records after a week.
     pub async fn sweep(&self) -> Result<()> {
         let t = now();
-        self.live.lock().await.retain(|_, l| {
+        self.live.lock().await.retain(|id, l| {
             let keep = l.expires > t;
             if !keep {
                 l.cut.send_replace(true);
+                self.ended.note(id, &l.token_hash, l.expires);
             }
             keep
         });
+        self.ended.forget_before(t);
         self.retry_revocations().await;
         let links = self.links().await?;
         let closed: HashSet<&str> = links.iter().filter(|l| l.revoked).map(|l| l.id.as_str()).collect();

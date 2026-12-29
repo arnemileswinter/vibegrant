@@ -15,6 +15,7 @@ use tokio::sync::SemaphorePermit;
 
 use crate::{
     guard::Source,
+    metrics,
     model::Status,
     state::{Ask, Refusal, Shared},
 };
@@ -55,6 +56,7 @@ fn unavailable(e: &anyhow::Error) -> Response {
 /// link cannot make vibegrant ask OpenBao more often than the limit allows. A 429 tells nothing about links.
 fn admit(s: &Shared, source: std::net::IpAddr) -> Result<SemaphorePermit<'_>, Response> {
     let busy = |after: u64| {
+        metrics::global().rate_limited(metrics::Route::Link);
         let mut r = problem(StatusCode::TOO_MANY_REQUESTS, "too many requests; wait and try again");
         if let Ok(v) = header::HeaderValue::from_str(&after.to_string()) {
             r.headers_mut().insert(header::RETRY_AFTER, v);
@@ -131,9 +133,15 @@ Ask for the least access and the shortest time that does the job: the person see
    kubectl get ns
 
 The kubeconfig works until its ttl ends or the person revokes it; commands still running then (exec, logs -f,
-port-forward, watch) are cut off. If you need more, ask again through a new link. If an answer has status 429,
-wait as many seconds as its Retry-After header says and repeat the call.
-"#
+port-forward, watch) are cut off, and kubectl answers from then on that you must be logged in to the server:
+"{ended}". If you need more, ask again through a new link. If an answer has
+status 429, wait as many seconds as its Retry-After header says and repeat the call.
+
+kubectl get --raw takes its path from the root of the server, not from the address in the kubeconfig. Write the
+path of that address in front of it: kubectl get --raw {root}k8s/<id>/version (with the "id" of your request).
+"#,
+        ended = crate::ended::MESSAGE,
+        root = s.settings.root(),
     );
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
 }

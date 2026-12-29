@@ -94,6 +94,8 @@ grant, approved by whom.
 Entitlements, persons, passkeys, push subscriptions, links, requests and leases live in OpenBao KV under the
 instance's path; vibegrant is otherwise stateless. One instance per trust domain runs next to its OpenBao as
 an ordinary workload. Public: the link paths and the proxy. The app may be served on the private network only.
+Metrics and health answers have a listener of their own, which exists only when it is configured and belongs
+on the private network; no other listener serves them.
 vibegrant authenticates to OpenBao with its workload identity; its policy allows the entitlements' roles and
 revocation of its own leases. An installation may add one rule, off by default: a write to the Kubernetes
 engine's configuration that can carry no value, with which vibegrant makes the engine read its credential
@@ -103,7 +105,8 @@ again when the cluster refuses it.
 
 | Threat | Mitigation |
 |---|---|
-| Rogue agents, scanning, spam | Every link and proxy path needs a valid link secret or grant token; without one it answers "not found" (or "too many requests" past the rate limit) and nobody is notified. The app's sign-in is reachable too, unless the app is on its own private listener. |
+| Rogue agents, scanning, spam | Every link and proxy path needs a valid link secret or grant token; without one it answers "not found" (or "too many requests" past the rate limit) and nobody is notified. The token of a grant that ended within the last day is answered "this grant has ended": only its holder can ask, and learns what the next refused call would show anyway. The app's sign-in is reachable too, unless the app is on its own private listener. |
+| Metrics or health answers read by an outsider | They are on no public listener. What they hold is counts under fixed words: no person, key, link, request, lease, path or address. |
 | Link leaked | Valid for minutes and a set number of requests, limited to its entitlements; every request still needs an approval, which shows the requester's key fingerprint. |
 | Request ID or transcript leaked | The credential is encrypted to the agent's key. |
 | vibegrant taken over | Mints only entitlement roles within OpenBao's limits, each mint in OpenBao's audit log; holds no root rights. OpenBao does not check approvals, so a taken-over vibegrant can mint those roles without one. It cannot make an approver's passkey assertion; each stored approval keeps the assertion for audit, but that it was given for this grant is vibegrant's own record. |

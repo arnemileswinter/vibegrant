@@ -46,6 +46,8 @@ pub struct Settings {
     pub client_addr_header: Option<String>,
     /// Connections open at once, per listener.
     pub max_connections: usize,
+    /// An address for metrics and health answers, plain HTTP. Unset: they are served nowhere.
+    pub metrics_listen: Option<String>,
 }
 
 /// The push services of the current browsers: Chrome and its relatives, Firefox, Safari, Edge.
@@ -123,6 +125,7 @@ impl Settings {
             max_connections: var("VG_MAX_CONNECTIONS", Some("1024"))?
                 .parse()
                 .context("VG_MAX_CONNECTIONS")?,
+            metrics_listen: std::env::var("VG_METRICS_LISTEN").ok().filter(|s| !s.is_empty()),
         })
     }
 
@@ -308,6 +311,7 @@ pub(crate) mod tests {
             trusted_proxies: vec![],
             client_addr_header: None,
             max_connections: 1024,
+            metrics_listen: None,
         }
     }
 

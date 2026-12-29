@@ -2,9 +2,11 @@ mod api;
 mod app;
 mod bao;
 mod config;
+mod ended;
 mod guard;
 #[cfg(test)]
 mod hardening_tests;
+mod metrics;
 mod model;
 mod proxy;
 mod push;
@@ -20,6 +22,7 @@ use axum_server::accept::DefaultAcceptor;
 use hyper_util::rt::TokioTimer;
 use tokio_stream::StreamExt;
 use tracing::{error, info};
+use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::config::{Settings, Tls};
 
@@ -28,10 +31,16 @@ const HEADER_READ: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .json()
-        .with_current_span(false)
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+    // The log level filters the log only: the audit events are counted whatever it is.
+    let level = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    tracing_subscriber::registry()
+        .with(metrics::Events(metrics::global().clone()))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_current_span(false)
+                .with_filter(level),
+        )
         .init();
     // ring needs no C toolchain beyond cc; its lack of post-quantum key exchange is accepted for now.
     #[allow(deprecated)]
@@ -41,6 +50,10 @@ async fn main() -> Result<()> {
     let listen: SocketAddr = settings.listen.parse().context("VG_LISTEN")?;
     let app_listen: Option<SocketAddr> = match &settings.app_listen {
         Some(a) => Some(a.parse().context("VG_APP_LISTEN")?),
+        None => None,
+    };
+    let metrics_listen: Option<SocketAddr> = match &settings.metrics_listen {
+        Some(a) => Some(a.parse().context("VG_METRICS_LISTEN")?),
         None => None,
     };
     let tls = settings.tls;
@@ -55,6 +68,18 @@ async fn main() -> Result<()> {
     )?);
     let state = state::State::new(settings).await?;
     let sessions = Arc::new(app::Sessions::default());
+
+    // Metrics and health have a listener of their own, plain HTTP, and none unless one is named. Its routes
+    // are part of no other listener.
+    if let Some(addr) = metrics_listen {
+        let listener = tokio::net::TcpListener::bind(addr).await.context("VG_METRICS_LISTEN")?;
+        let routes = metrics::routes(state.clone());
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, routes).await {
+                error!(error = %e, "metrics listener");
+            }
+        });
+    }
 
     let sweeper = state.clone();
     let swept_sessions = sessions.clone();
@@ -101,7 +126,7 @@ async fn main() -> Result<()> {
         }};
     }
 
-    info!(%listen, ?app_listen, ?tls, "vibegrant listening");
+    info!(%listen, ?app_listen, ?metrics_listen, ?tls, "vibegrant listening");
     match tls {
         Tls::Off => {
             if let Some((addr, app)) = private {
