@@ -85,6 +85,8 @@ export function SignIn() {
   const button = (id: string, label: string) => <button type="submit" class="btn primary" id={id} ref={id === "login" ? fields.login : undefined} aria-busy={p.busy ? "true" : undefined} aria-disabled={p.busy ? "true" : undefined}>{p.busy || label}</button>;
   const note = (id: string) => <NoteBox id={id} note={p.note}>{p.waits && [<p>{p.waits}</p>, <Btn onClick={cancelCeremony}>Cancel</Btn>]}</NoteBox>;
   const label = "Your name, exactly as your administrator wrote it";
+  // proximity: what is wrong with a field stands at the field, not under the button
+  const errAbove = !!p.note && p.note.kind === "err" && !p.waits && p.bad.length > 0;
   return (
     <section id="signin" class="door">
       <h1 id="door-title">{enrol ? "Set up this device" : "Sign in"}</h1>
@@ -94,8 +96,9 @@ export function SignIn() {
       <form id="form-login" noValidate hidden={enrol} onSubmit={signIn}>
         <label for="name">{label}</label>
         {input("name", name, setName, "username webauthn")}
+        {errAbove && note("login-note")}
         {button("login", "Sign in with passkey")}
-        {note("login-note")}
+        {!errAbove && note("login-note")}
         <div class="alt" hidden={!storedName()}><p>No passkey on this device?</p><Btn id="to-enrol" onClick={() => { setEnrol(true); setP(REST); at(name ? "code" : "ename"); }}>Set up with a code</Btn></div>
       </form>
       <form id="form-enrol" noValidate hidden={!enrol} onSubmit={setUp}>
@@ -104,8 +107,9 @@ export function SignIn() {
         {input("ename", name, setName, "username")}
         <label for="code">One-time code</label>
         {input("code", code, setCode, "one-time-code")}
+        {errAbove && note("enrol-note")}
         {button("enrol", "Create passkey")}
-        {note("enrol-note")}
+        {!errAbove && note("enrol-note")}
         <div class="alt"><p>Already set up?</p><Btn id="to-login" onClick={() => { setEnrol(false); setP(REST); at("name"); }}>Back to sign in</Btn></div>
       </form>
     </section>

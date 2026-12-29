@@ -1,7 +1,7 @@
 // Settings: notifications (and every device that gets them), who is signed in, what this person can approve, and how
 // to read the signs.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { PUSH_TEXT, errNote, openLegend, removeDevice, sessionEnd, signOut, togglePush } from "./actions";
+import { PUSH_TEXT, errNote, legendClosed, openLegend, removeDevice, sessionEnd, signOut, togglePush } from "./actions";
 import { Ago, Icon } from "./icons";
 import { clean, initialOf } from "./model";
 import { Btn, EntBlock, MARK_WORDS, Meter, NoteBox, Sr, Avatar, AccWire, Bot, DiagramEl, Grid, LinkWire, OpenSlot } from "./parts";
@@ -145,6 +145,7 @@ export function Legend() {
   function closed(): void {
     const first = S.legend?.first;
     S.legend = null;
+    legendClosed();
     emit();
     if (!first) (document.getElementById("help-open") || document.querySelector<HTMLElement>('#req [data-k="signs"]'))?.focus();
   }

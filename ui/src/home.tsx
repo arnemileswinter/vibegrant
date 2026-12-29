@@ -11,7 +11,7 @@ import { clean, endedAt } from "./model";
 import type { Req } from "./model";
 import { Btn, NoteBox, Sr, useFocusKept } from "./parts";
 import { LinkList, ReqList } from "./rows";
-import { S, emit, me, mineLink } from "./state";
+import { S, emit, isWide, me, mineLink } from "./state";
 import { calm, day, dur, parseDur } from "./time";
 import { cancelCeremony } from "./webauthn";
 
@@ -76,7 +76,7 @@ const onIOS = (): boolean => /iPad|iPhone|iPod/.test(navigator.userAgent) || (/M
 const standalone = (): boolean => window.matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
 type StepKey = "install" | "push" | "first";
 interface Step { k: StepKey; done: boolean; title: string; text: string; go?: string | null; act?: () => void; note?: string }
-const DONE: Record<StepKey, string> = { install: "On your Home Screen", push: "Notifications are on for this device", first: "First access given" };
+const DONE: Record<StepKey, string> = { install: "On your Home Screen", push: "Notifications are on for this device", first: "Link made for your agent" };
 const SKIP: Record<StepKey, string> = { install: "Home Screen: skipped", push: "Notifications: skipped", first: "First access: skipped" };
 /**
  * The first day: after the passkey exists there are up to three things left: add the app to the Home Screen (iOS only,
@@ -92,11 +92,14 @@ const SKIP: Record<StepKey, string> = { install: "Home Screen: skipped", push: "
 const pushOff = (): boolean => S.push.state === "off" || S.push.state === "unknown";
 function inUse(): boolean { const L = S.lists; return L.need.length + L.mine.length + L.live.length + L.ready.length > 0; }
 const notifyOnTop = (): boolean => S.loaded && pushOff() && !(onIOS() && !standalone()) && !stepsState().push && inUse();
-function Notify() {
+/** The notice that notifications are off. `link`: on the page of a new link, the moment a request will follow
+ *  (shown there on a narrow screen only; a wide screen has Home, with this notice, beside it). */
+export function Notify({ link }: { link?: boolean }) {
   const p = S.push;
-  if (!notifyOnTop()) return null;
+  // on Home a "not now" is kept; at a new link the state shows again, because a request is about to come
+  if (link ? !(S.loaded && pushOff() && !(onIOS() && !standalone())) || isWide() : !notifyOnTop()) return null;
   return (
-    <section id="notify" class="notify" aria-labelledby="notify-h">
+    <section id="notify" class={link ? "notify notify-link" : "notify"} aria-labelledby="notify-h">
       <Icon name="bell" />
       <div class="notify-t">
         <h2 id="notify-h">Notifications off</h2>

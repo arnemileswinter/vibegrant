@@ -110,7 +110,7 @@ export function route(): void {
   }
   // a notice about a request has done its job when that request (or the home view, which lists it) is on screen
   S.toasts = S.toasts.filter((t) => !t.go || !(view === "now" || t.go === location.hash));
-  if (prev && prev !== view && (view === "request" || view === "give")) S.toasts = S.toasts.filter((t) => t.err || t.go);
+  if (prev && (prev !== view || asked) && (view === "request" || view === "give")) S.toasts = S.toasts.filter((t) => t.err || t.go);
   // the new view says what it is with a short move from the side it came from
   if (prev !== view) S.motion = prev && !calm() ? { back: (DEPTH[view] || 1) < (DEPTH[prev] || 1) } : null;
   emit();
@@ -288,7 +288,7 @@ export async function settle(id: string, what: "deny" | "revoke", closeToo = "")
     if (res && res.code === "revocation_pending") { o.patch = { status: "revoking", revoked_by: me().person, revoked_at: now() }; o.wait = true; }
     if (!here) toast(what === "deny" ? `Denied ${nameOf(r)}.` : `Stopped ${nameOf(r)}. The agent has lost this access.`);
     emit();
-    if (closeToo) await closeLink(closeToo);
+    if (closeToo) await closeLink(closeToo, true);
     refresh();
   } catch (e) {
     O.delete(id);
@@ -340,7 +340,8 @@ export function again(linkId: string): void {
 
 // ---------------------------------------------------------------- links
 
-export async function closeLink(id: string): Promise<void> {
+/** `quiet`: the close is part of a stop that the view already shows; it gets no notice of its own. */
+export async function closeLink(id: string, quiet = false): Promise<void> {
   const l = S.links.find((x) => x.id === id), u = lui(id);
   if (!l || u.busy) return;
   u.arm = null; u.note = null; u.kept = null; u.busy = { what: "close" };
@@ -357,7 +358,7 @@ export async function closeLink(id: string): Promise<void> {
     await server.linkRevoke(id);
     o.hold = false; o.seq = S.seq; u.busy = null;
     S.issued.delete(id);
-    toast(`Closed the link for ${names}.${refused ? ` ${refused === 1 ? "1 waiting request was" : `${refused} waiting requests were`} refused.` : " It takes no new requests."}`);
+    if (!quiet) toast(`Closed the link for ${names}.${refused ? ` ${refused === 1 ? "1 waiting request was" : `${refused} waiting requests were`} refused.` : " It takes no new requests."}`);
     emit();
     refresh();
   } catch (e) {
@@ -457,7 +458,13 @@ export function saveSteps(v: Steps, person = me().person): void { store.set(step
 export function openLegend(first: boolean): void {
   S.legend = { first };
   store.set("vibegrant-legend-" + me().person, "1");
+  // the sheet is the top layer: it gets a place in the history, so that Back closes the sheet and leaves the page
+  try { history.pushState({ vgLegend: 1 }, ""); } catch { /* without the entry Back behaves as before */ }
   emit();
+}
+/** The sheet was closed by its own controls: take its place out of the history again. */
+export function legendClosed(): void {
+  try { if ((history.state as { vgLegend?: number } | null)?.vgLegend) history.back(); } catch { /* nothing to take out */ }
 }
 
 // ---------------------------------------------------------------- notifications
@@ -565,6 +572,8 @@ export function wire(): void {
     } else if (S.phase === "app" && parentHash() && !inCeremony()) location.hash = parentHash() as string;
   });
   window.addEventListener("hashchange", route);
+  // Back while the signs sheet is open: the sheet closes (its state follows in the dialog's close handler)
+  window.addEventListener("popstate", () => { if (S.legend) document.querySelector<HTMLDialogElement>("dialog[open]")?.close(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden && S.phase === "app") { tick(); refresh(); } });
   window.addEventListener("focus", () => { refresh({ poll: true }); });
   window.addEventListener("online", () => { refresh(); });

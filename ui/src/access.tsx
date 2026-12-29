@@ -14,6 +14,7 @@ import { askedMore, clean, cutShort, kindRank, linkWord, keyText, nb, pastKey, p
 import type { Kind, Link, Req } from "./model";
 import { ArmBtn, Asks, Btn, ConfirmBox, MarksBig, DiagramEl, EndWord, EntBlock, FailLine, FreshIcon, Meter, NoteBox, Sr, Stamp, Words, ageOf, freshAge, useFocusKept } from "./parts";
 import type { ArmLabels } from "./parts";
+import { Notify } from "./home";
 import { ReqRow, linkDiagram, reqDiagram } from "./rows";
 import { endOf, endText, linkSay, reqSay } from "./say";
 import { S, chosen, emit, entOf, handover, homeOf, isMe, isOpen, linkVm, lui, mineLink, moreOpen, stageTitle, titleOf, ui, waitingOn, who } from "./state";
@@ -162,6 +163,7 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
   // the one action of the stage, pinned in reach of the thumb: one row
   const back = u.result ? <Btn key="done" class={kind === "past" ? "primary" : ""} onClick={done} data-act="done" data-k="done">Back to Home</Btn> : null;
   const need = (r.quorum || 1) - r.approvals.length;
+  const stopCloses = kind === "live" && !!l && mineLink(l) && isOpen(linkVm(l)) && !waitingOn(l.id);
   const two = (what: "deny" | "revoke", labels: ArmLabels) => ({
     q: <ConfirmBox u={u} what={what} labels={labels} onKeep={() => keep(id, false)} onYes={() => settle(id, what)} />,
     btn: <ArmBtn u={u} what={what} labels={labels} onArm={() => arm(id, false, what)} />,
@@ -233,10 +235,11 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
       )}
       {/* the link that this request came through can still take requests: its sign, how many asks are left and until
           when, and the way to close it, where the person thinks the job is done */}
+      {/* similarity: on a live access "Stop access" closes this link too, so the view has one red control, not two */}
       {kind !== "ask" && l && mineLink(l) && isOpen(linkVm(l)) && (
         <div class="link-still">
           <span class="link-still-t"><Icon name="link" /><b>open</b><Asks l={linkVm(l)} /><span class="row-unit">until</span><b data-x="1">{clock(l.expires)}</b></span>
-          <span class="link-still-go"><a class="btn" href={"#l=" + l.id} data-k="link" aria-label="Open the page of the link" onClick={() => { try { history.replaceState(null, "", "#r=" + id); } catch { /* the address stays */ } }}>Link page</a><Btn class="danger" off={lui(l.id).arm === "close"} aria-expanded={lui(l.id).arm === "close" ? "true" : "false"} busy={!!lui(l.id).busy} onClick={() => arm(l.id, true, "close")} data-act="close-here" data-k="close-here"><Icon name="revoke" />Close link</Btn></span>
+          <span class="link-still-go"><a class="btn" href={"#l=" + l.id} data-k="link" aria-label="Open the page of the link" onClick={() => { try { history.replaceState(null, "", "#r=" + id); } catch { /* the address stays */ } }}>Link page</a>{!stopCloses && <Btn class="danger" off={lui(l.id).arm === "close"} aria-expanded={lui(l.id).arm === "close" ? "true" : "false"} busy={!!lui(l.id).busy} onClick={() => arm(l.id, true, "close")} data-act="close-here" data-k="close-here"><Icon name="revoke" />Close link</Btn>}</span>
           <ConfirmBox u={lui(l.id)} what="close" labels={closeLabels(l.id)} onKeep={() => keep(l.id, true)} onYes={() => closeLink(l.id)} />
         </div>
       )}
@@ -283,12 +286,14 @@ function LinkCard({ a }: { a: Access }) {
             : <div class="tk-time end result" role="status" tabIndex={-1} data-k="result"><EndWord s={key} word={word} age={freshAge(u, "closed")} />{" "}{key === "expired" && <p class="end-by" aria-hidden="true"><span data-x="1">{at(l.expires)}</span></p>}{key === "closed" && (l.revoked_by || l.revoked_at) && <p class="end-by">{l.revoked_by && <span data-x="1">by {who(clean(l.revoked_by))}</span>} {l.revoked_at && <span data-x="1">{at(l.revoked_at)}</span>}</p>}</div>}
         </div>
       </div>
-      <DiagramEl m={linkDiagram(l, false)} />
+      {/* a new link shows one chain of signs, the three steps below; the picture of the access comes back when an agent has asked */}
+      {!(open && url && l.used === 0) && <DiagramEl m={linkDiagram(l, false)} />}
       {open && <p class="vh wait-line" role="status">{l.used ? "Waiting for the next agent to use this link." : "Waiting for an agent to use this link."}</p>}
       {/* the link, shown one time; what to do with it as three signs: the link, onto the clipboard, to the agent */}
       {open && url && (
         <div class="linkbox">
           <textarea id="link-url" class="mono link-url" readOnly rows={2} spellcheck={false} aria-label="The link. Shown only until you close or reload vibegrant: copy it and give it to your agent" value={url} data-k="url" data-x="1" />
+          <p class="once once-now"><Icon name="eye-off" />shown only now</p>
           {l.used === 0 && (
             <ol class="hand-steps" aria-label="What to do: copy the link, paste it to your agent, then decide here when the agent asks">
               <li class={u.copied || lui(id).note?.where === "copy" ? "is-done" : undefined}><span><Icon name="copy" /></span><b>Copy</b></li>
@@ -302,6 +307,7 @@ function LinkCard({ a }: { a: Access }) {
       )}
       {open && !url && own && <p class="once once-gone"><Icon name="eye-off" />Link text not shown again</p>}
       <Offers l={l} />
+      {open && own && <Notify link />}
       <MoreBtn id={id} u={u} isLink />
       {moreOpen(u) && <div class="more" id={"m-" + id}><Words say={linkSay(l)} /></div>}
       {a.reqs.length > 0 && (

@@ -248,7 +248,7 @@ export function AccWire({ m, labels = true }: { m: Diagram; labels?: boolean }) 
     // the line runs as far as it got, then it is broken: whoever ended it stands at the break, the rest is grey and the target is dark
     return wire("cut", [
       got ? <span class="gate">{slots.filter((_, i) => !m.slots[i]!.open)}</span> : null,
-      <span class="cut-sign" data-s={m.cut || undefined}><Icon name={END_ICON[m.cut || ""] || "x"} />{m.cutBy && <Avatar p={m.cutBy} state="ender" />}</span>,
+      <span class="cut-sign" data-s={m.cut || undefined}><Icon name={END_ICON[m.cut || ""] || "x"} />{m.cutBy && !m.compact && <Avatar p={m.cutBy} state="ender" />}</span>,
     ], m.span ? <span class="dg-l dg-span">{m.span}</span> : null);
   }
   return wire("none", null);
@@ -284,7 +284,7 @@ export function EntBlock({ e }: { e: Entitlement }) {
     <>
       <span class="ent-top">
         <span class="row-what"><span class="ent-name" data-x="1">{clean(e.name)}</span> <Meter marks={e.marks} /></span>
-        <span class="ent-max"><Ring /><span>access up to <b data-x="1">{max ? dur(max) : e.max_ttl}</b></span></span>
+        <span class="ent-max"><Ring /><span>if approved: up to <b data-x="1">{max ? dur(max) : e.max_ttl}</b></span></span>
       </span>
       <span class="ent-desc" data-x="1">{e.description || ""}</span>
       <span class="ent-facts">
