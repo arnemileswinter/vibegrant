@@ -59,8 +59,10 @@ export const MARKS: Record<string, string> = {
 export const MARK_SHORT: Record<string, string> = { admin: "full rights", secrets: "reads secrets", node: "reaches servers", exec: "runs commands", writes: "changes things" };
 export const markShort = (x: string): string => MARK_SHORT[x] || clean(x);
 export const markMeans = (x: string): string => MARKS[x] || "a risk that your administrator marked";
+/** Not shown as a level. It orders the kinds (the dangerous ones last), keeps them out of the one-press link, and
+ *  puts the red surface on an access that has one of the HIGH marks. */
 export const riskOf = (marks: string[] | null | undefined): Risk => { const m = marks || []; return m.some((x) => HIGH.includes(x)) ? "high" : m.length ? "raised" : "none"; };
-export const riskWords = (marks: string[] | null | undefined): string => { const m = marks || []; return !m.length ? "no special risk marked" : `${riskOf(m) === "high" ? "high risk" : "risk"}: ${m.join(", ")}`; };
+export const riskWords = (marks: string[] | null | undefined): string => { const m = marks || []; return !m.length ? "no marks" : `marked ${m.join(", ")}`; };
 /** The least risky kind first: no list opens with full control of the cluster. */
 export const kindRank = (e: Entitlement | undefined): number => (!e ? 9 : { none: 0, raised: 1, high: 2 }[riskOf(e.marks)] * 10 + e.marks.length);
 /** The longest time one access of this kind can last, in seconds; 0 when the catalogue's text cannot be read. */

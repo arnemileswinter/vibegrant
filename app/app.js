@@ -479,7 +479,7 @@
   };
   var riskWords = (marks) => {
     const m3 = marks || [];
-    return !m3.length ? "no special risk marked" : `${riskOf(m3) === "high" ? "high risk" : "risk"}: ${m3.join(", ")}`;
+    return !m3.length ? "no marks" : `marked ${m3.join(", ")}`;
   };
   var kindRank = (e3) => !e3 ? 9 : { none: 0, raised: 1, high: 2 }[riskOf(e3.marks)] * 10 + e3.marks.length;
   var parseMax = (e3) => parseDur(e3.max_ttl);
@@ -1937,13 +1937,6 @@
       ] })
     ] });
   }
-  function Meter({ marks, bare }) {
-    const level = riskOf(marks), n2 = level === "high" ? 3 : level === "raised" ? 2 : 0;
-    return /* @__PURE__ */ a3("span", { class: "meter", "data-level": level, children: [
-      /* @__PURE__ */ a3("span", { class: "meter-bars", "aria-hidden": "true", children: [1, 2, 3].map((i3) => /* @__PURE__ */ a3("i", { class: i3 <= n2 ? "is-on" : void 0 })) }),
-      !bare && /* @__PURE__ */ a3("span", { class: "meter-w", children: level === "high" ? "High risk" : level === "raised" ? "Medium risk" : "No special risk" })
-    ] });
-  }
   var MARK_WORDS = Object.entries(MARKS).map(([x3, means]) => [x3, means, markIcon(x3)]);
   function sortMarks(marks) {
     const order = Object.keys(MARKS), rank = (x3) => order.includes(x3) ? order.indexOf(x3) : order.length;
@@ -1978,9 +1971,10 @@
       ] })
     ] });
   }
-  function MarksSmall({ marks }) {
+  function MarksSmall({ marks, bare }) {
     const m3 = sortMarks(marks);
     if (!m3.length) return null;
+    if (bare) return /* @__PURE__ */ a3("span", { class: "marks-s marks-bare", "aria-hidden": "true", children: m3.map((x3) => /* @__PURE__ */ a3("span", { class: "mark-s" + (HIGH.includes(x3) ? " hi" : ""), "data-mark": x3, children: /* @__PURE__ */ a3(Icon, { name: markIcon(x3) }) })) });
     return /* @__PURE__ */ a3("span", { class: "marks-s", children: m3.map((x3) => /* @__PURE__ */ a3("span", { class: "mark-s" + (HIGH.includes(x3) ? " hi" : ""), "data-mark": x3, children: [
       /* @__PURE__ */ a3(Icon, { name: markIcon(x3) }),
       /* @__PURE__ */ a3("b", { "data-x": "1", children: markShort(x3) })
@@ -2077,11 +2071,7 @@
     const q = Math.max(1, e3.quorum || 1);
     return /* @__PURE__ */ a3($, { children: [
       /* @__PURE__ */ a3("span", { class: "ent-top", children: [
-        /* @__PURE__ */ a3("span", { class: "row-what", children: [
-          /* @__PURE__ */ a3("span", { class: "ent-name", "data-x": "1", children: clean(e3.name) }),
-          " ",
-          /* @__PURE__ */ a3(Meter, { marks: e3.marks })
-        ] }),
+        /* @__PURE__ */ a3("span", { class: "row-what", children: /* @__PURE__ */ a3("span", { class: "ent-name", "data-x": "1", children: clean(e3.name) }) }),
         /* @__PURE__ */ a3("span", { class: "ent-max", children: [
           /* @__PURE__ */ a3(Ring, {}),
           /* @__PURE__ */ a3("span", { children: [
@@ -2186,7 +2176,7 @@
 
   // src/say.ts
   var whose = (l3) => !l3 ? "a link" : mineLink(l3) ? "your link" : `${clean(l3.created_by)}’s link`;
-  var risk = (m3, none) => m3.length ? `${riskOf(m3) === "high" ? "High risk" : "Medium risk"}: ${m3.map((x3) => `${clean(x3)} ${markMeans(x3)}`).join("; ")}.` : none;
+  var risk = (m3, none) => m3.length ? `Your administrator marked it: ${m3.map((x3) => `${clean(x3)} ${markMeans(x3)}`).join("; ")}.` : none;
   function endText(r3) {
     const key = pastKey(r3);
     const by = (p3) => p3 ? who(clean(p3)) : "a person";
@@ -2205,7 +2195,7 @@
       `An agent that has ${whose(l3)} asked at ${at2(r3.created)}.${l3 && l3.max_requests > 1 ? ` Agents used this link ${l3.used} of ${l3.max_requests} times.` : ""}`,
       kind2 === "live" ? `It has ${what} until ${at2(r3.expires)}.${askedMore(r3) ? ` It asked for ${durWords(askedMore(r3))}; ${durWords(r3.ttl_seconds)} was approved.` : ""}` : kind2 === "past" ? !r3.expires ? `It asked for ${what}, for ${durWords(askedMore(r3) || r3.ttl_seconds)}.` : askedMore(r3) ? `It asked for ${what}, for ${durWords(askedMore(r3))}. A shorter time was approved: ${durWords(r3.ttl_seconds)}.` : `It asked for ${what}. Access was approved for ${durWords(r3.ttl_seconds)}.` : `It asks for ${what}, for ${durWords(askedMore(r3) || r3.ttl_seconds)}.${askedMore(r3) ? ` Another approver shortened it to ${durWords(r3.ttl_seconds)}.` : ""}${sel && sel < r3.ttl_seconds ? ` You chose ${durWords(sel)}.` : ""}`,
       `${period(r3.description || "This kind of access is no longer in the catalogue")}${r3.permissions ? ` Allows: ${period(r3.permissions)}` : ""}`,
-      risk(m3, "Your administrator marked no special risk on this kind of access.")
+      risk(m3, "Your administrator set no marks on this kind of access.")
     ];
     if (kind2 === "ask") out.push(`Needs ${need === 1 ? "1 approval" : `${need} approvals`}.${got.length ? ` Approved by ${names}.` : ""}${open > 1 ? ` Open: yours and ${open - 1 === 1 ? "1 more" : `${open - 1} more`}, from ${others}. Access starts after the last approval.` : " Open: yours. Access starts at once when you approve."}`);
     else if (kind2 === "mine") out.push(`Needs ${need} approvals. Approved by ${names}. Open: ${open === 1 ? "1 approval" : `${open} approvals`}, from ${others}. No access yet.`);
@@ -2226,7 +2216,7 @@
       out.push(word === "Closed" ? `Closed${l3.revoked_by ? ` by ${who(clean(l3.revoked_by))}` : ""}${l3.revoked_at ? `, ${at2(l3.revoked_at)}` : ""}, before its end (${at2(l3.expires)}).${l3.revoked_by ? "" : " Who closed it is not recorded."}` : word === "Used up" ? `Used up: agents asked ${timesWord(l3.used)}, as often as it allowed.` : `Expired at ${at2(l3.expires)}. Agents asked ${timesWord(l3.used)} of ${l3.max_requests}.`);
     }
     out.push(`Each access can last: ${l3.entitlements.map((n2) => `${clean(n2)} ${durOfMax(entOf(n2))}`).join("; ")}.`);
-    out.push(risk(linkMarks(l3), "No special risk marked."));
+    out.push(risk(linkMarks(l3), "Your administrator set no marks on these kinds of access."));
     return out;
   }
   function endOf(r3, time = clock) {
@@ -2327,7 +2317,7 @@
       /* @__PURE__ */ a3("span", { class: "row-what", children: [
         name,
         " ",
-        /* @__PURE__ */ a3(Meter, { marks: r3.marks })
+        /* @__PURE__ */ a3(MarksSmall, { marks: r3.marks, bare: true })
       ] }),
       kind2 === "live" ? /* @__PURE__ */ a3("span", { class: "row-time", children: [
         /* @__PURE__ */ a3(Ring, { until: r3.expires, total: spanOf(r3) }),
@@ -2377,7 +2367,7 @@
       /* @__PURE__ */ a3("span", { class: "row-what", children: [
         name,
         " ",
-        /* @__PURE__ */ a3(Meter, { marks: linkMarks(l3) })
+        /* @__PURE__ */ a3(MarksSmall, { marks: linkMarks(l3), bare: true })
       ] }),
       /* @__PURE__ */ a3("span", { class: "row-time", children: [
         /* @__PURE__ */ a3("span", { class: "row-unit", children: "until" }),
@@ -2866,10 +2856,7 @@
       bar = /* @__PURE__ */ a3($, { children: [
         deny.q,
         /* @__PURE__ */ a3("p", { class: "vh", id: "n-" + id, children: starts }),
-        !u3.arm && !busy && (need > 1 || level === "high") && /* @__PURE__ */ a3("p", { class: "bar-hint", children: [
-          level === "high" && /* @__PURE__ */ a3("b", { children: "High risk" }),
-          (r3.quorum || 1) > 1 && /* @__PURE__ */ a3("span", { children: `${level === "high" ? " · " : ""}approval ${r3.approvals.length + 1} of ${r3.quorum}${need > 1 ? ": no access yet" : ""}` })
-        ] }),
+        !u3.arm && !busy && (r3.quorum || 1) > 1 && /* @__PURE__ */ a3("p", { class: "bar-hint", children: /* @__PURE__ */ a3("span", { children: `approval ${r3.approvals.length + 1} of ${r3.quorum}${need > 1 ? ": no access yet" : ""}` }) }),
         /* @__PURE__ */ a3("div", { class: "tk-go", hidden: !!u3.arm, children: [
           busy ? /* @__PURE__ */ a3(Btn, { off: busy === "send" || busy === "cancelling", onClick: () => cancelApprove(id), "data-act": "cancel", "data-k": "arm", children: "Cancel" }, "arm") : deny.btn,
           /* @__PURE__ */ a3(Btn, { class: "primary approve", "aria-describedby": `t-r w-${id} g-${id} n-${id}`, busy: !!busy, off: !!busy || !!u3.arm, onClick: () => approve(id), "data-act": "approve", "data-k": "approve", "data-level": level, children: busy ? busy === "prepare" ? "Preparing" : busy === "passkey" ? "Waiting for your passkey" : busy === "cancelling" ? "Cancelling" : "Creating access" : [/* @__PURE__ */ a3(Icon, { name: "check" }), /* @__PURE__ */ a3("span", { children: [
@@ -2907,7 +2894,6 @@
     return /* @__PURE__ */ a3($, { children: [
       /* @__PURE__ */ a3("div", { class: "tk-slim", "aria-hidden": "true", children: /* @__PURE__ */ a3("div", { "data-level": level, children: [
         /* @__PURE__ */ a3("b", { children: clean(r3.entitlement) }),
-        /* @__PURE__ */ a3(Meter, { marks: r3.marks }),
         (kind2 === "ask" || kind2 === "mine") && /* @__PURE__ */ a3("span", { class: "slim-t", children: dur(kind2 === "ask" ? sel : r3.ttl_seconds) }),
         kind2 === "live" && /* @__PURE__ */ a3("span", { class: "slim-t", children: [
           /* @__PURE__ */ a3(Left, { until: r3.expires }),
@@ -2929,10 +2915,7 @@
           time
         ] }),
         extra,
-        /* @__PURE__ */ a3("div", { class: "tk-risk", children: [
-          /* @__PURE__ */ a3(Meter, { marks: r3.marks }),
-          /* @__PURE__ */ a3(MarksBig, { marks: r3.marks, u: u3, onTip: (x3) => toggleTip(id, x3) })
-        ] })
+        r3.marks && r3.marks.length > 0 && /* @__PURE__ */ a3("div", { class: "tk-risk", children: /* @__PURE__ */ a3(MarksBig, { marks: r3.marks, u: u3, onTip: (x3) => toggleTip(id, x3) }) })
       ] }),
       kind2 !== "past" && u3.result && /* @__PURE__ */ a3("div", { class: "result", role: "status", tabIndex: -1, "data-k": "result", children: [
         /* @__PURE__ */ a3(Stamp, { s: u3.result.kind, word: u3.result.word, age: ageOf(u3.result.at, 700), pending: !!u3.result.pending }),
@@ -3455,12 +3438,6 @@
         /* @__PURE__ */ a3("ul", { class: "lg-row", children: [
           part(/* @__PURE__ */ a3(Bot, {}), "asked"),
           part(/* @__PURE__ */ a3(Bot, { fetched: true }), "has access")
-        ] }),
-        /* @__PURE__ */ a3("h3", { children: "Risk" }),
-        /* @__PURE__ */ a3("ul", { class: "lg-row", children: [
-          part(/* @__PURE__ */ a3(Meter, { marks: [], bare: true }), "none marked"),
-          part(/* @__PURE__ */ a3(Meter, { marks: ["exec"], bare: true }), "medium"),
-          part(/* @__PURE__ */ a3(Meter, { marks: ["admin"], bare: true }), "high")
         ] }),
         /* @__PURE__ */ a3("h3", { children: "Can do" }),
         /* @__PURE__ */ a3("ul", { class: "lg-marks", children: MARK_WORDS.map(([x3, means, sign]) => /* @__PURE__ */ a3("li", { children: [

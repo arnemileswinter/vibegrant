@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { PUSH_TEXT, errNote, legendClosed, openLegend, removeDevice, sessionEnd, signOut, togglePush } from "./actions";
 import { Ago, Icon } from "./icons";
 import { clean, initialOf } from "./model";
-import { Btn, EntBlock, MARK_WORDS, Meter, NoteBox, Sr, Avatar, AccWire, Bot, DiagramEl, Grid, LinkWire, OpenSlot } from "./parts";
+import { Btn, EntBlock, MARK_WORDS, NoteBox, Sr, Avatar, AccWire, Bot, DiagramEl, Grid, LinkWire, OpenSlot } from "./parts";
 import type { Diagram } from "./parts";
 import { S, emit, me } from "./state";
 import type { Note } from "./state";
@@ -177,8 +177,6 @@ export function Legend() {
           <ul class="lg-row">{part(line({ slots: [{ open: true, mine: true }] }), "waiting")}{part(line({ access: "live", slots: [{ p: who }] }), "live")}{part(line({ access: "cut", cut: "revoked", slots: [{ p: who }] }), "ended")}</ul>
           <h3>Agent</h3>
           <ul class="lg-row">{part(<Bot />, "asked")}{part(<Bot fetched />, "has access")}</ul>
-          <h3>Risk</h3>
-          <ul class="lg-row">{part(<Meter marks={[]} bare />, "none marked")}{part(<Meter marks={["exec"]} bare />, "medium")}{part(<Meter marks={["admin"]} bare />, "high")}</ul>
           <h3>Can do</h3>
           <ul class="lg-marks">{MARK_WORDS.map(([x, means, sign]) => <li><span class="lg-mark" aria-hidden="true"><Icon name={sign} /><b>{x}</b></span><Sr>{x + ": "}</Sr><span class="lg-w">{means}</span></li>)}</ul>
         </>}

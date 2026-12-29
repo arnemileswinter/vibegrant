@@ -1,10 +1,10 @@
-// Rows of the lists. Every row is the same picture in small: the name with its risk meter, the time with its ring, and
+// Rows of the lists. Every row is the same picture in small: the name with the signs of its marks, the time with its ring, and
 // under them the diagram (whose link, the approvals or the state, the target). Where a sign alone would be guessed it has
 // a word or two beside it ("left", "until", "ran 25 min", "3 asks"). The row's accessible name says it all in words.
 import { Ago, Icon, Left, Ring } from "./icons";
 import { clean, enderOf, isWide, linkWord, nb, orList, pastKey, pastWord, ranOf, riskOf, spanOf } from "./model";
 import type { Kind, Link, Req } from "./model";
-import { Asks, Avatar, DiagramEl, Meter, Stamp, ageOf, freshAge } from "./parts";
+import { Asks, Avatar, DiagramEl, MarksSmall, Stamp, ageOf, freshAge } from "./parts";
 import type { Diagram, Slot } from "./parts";
 import { endOf, linkRowLabel, linkSay, reqSay, rowLabel } from "./say";
 import { S, isMe, isOpen, kind as kindNow, linkMarks, mineLink, restOf, shownId, ui } from "./state";
@@ -59,7 +59,7 @@ export function ReqRow({ r, plain }: { r: Req; plain?: boolean }) {
   }
   return (
     <a class="row" href={"#r=" + r.id} aria-label={rowLabel(r, kind)} data-k="row">
-      <span class="row-what">{name} <Meter marks={r.marks} /></span>
+      <span class="row-what">{name} <MarksSmall marks={r.marks} bare /></span>
       {kind === "live"
         ? <span class="row-time"><Ring until={r.expires as number} total={spanOf(r)} /><Left until={r.expires as number} /><span class="row-unit">left</span></span>
         : <span class="row-time"><Ring /><span data-x="1">{dur(r.ttl_seconds)}</span></span>}
@@ -84,7 +84,7 @@ export function LinkRow({ l }: { l: Link }) {
   }
   return (
     <a class="row row-link" href={(mineLink(l) ? "#a=" : "#l=") + l.id} aria-label={linkRowLabel(l, true)} data-k="row">
-      <span class="row-what">{name} <Meter marks={linkMarks(l)} /></span>
+      <span class="row-what">{name} <MarksSmall marks={linkMarks(l)} bare /></span>
       <span class="row-time"><span class="row-unit">until</span><span data-x="1">{clock(l.expires)}</span></span>
       <span class="row-dg"><DiagramEl m={linkDiagram(l, true)} /><Asks l={l} /></span>{chev}
     </a>

@@ -584,22 +584,11 @@ main { padding-bottom: var(--cond-h, 0px); }
 .bubble blockquote { font-style: italic; line-height: 1.4; unicode-bidi: isolate; }
 .bubble blockquote.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 
-/* the head: what is asked, how risky (a meter of three steps), what it can do (one pictogram per mark) */
+/* the head: what is asked and what it can do (one pictogram per mark) */
 .tk-desc { margin-top: .125rem; color: var(--ink2); }
 .tk-risk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2) var(--s-3); margin-top: var(--s-3); }
 .tk-link { display: inline-flex; align-items: center; gap: var(--s-2); }
 .tk-link > .ic { flex: none; width: 1.25rem; height: 1.25rem; }
-.meter { display: inline-flex; align-items: center; gap: .375rem; font-size: var(--t-13); font-weight: 600; line-height: 1.3; color: var(--ink2); white-space: nowrap; }
-.meter-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 1rem; }
-.meter-bars i { width: .3125rem; border: 1.5px solid var(--line); border-radius: 1.5px; }
-.meter-bars i:nth-child(1) { height: 40%; }
-.meter-bars i:nth-child(2) { height: 70%; }
-.meter-bars i:nth-child(3) { height: 100%; }
-.meter-bars i.is-on { border-color: var(--ink2); background: var(--ink2); }
-.meter[data-level="raised"], .meter[data-level="high"] { color: var(--ink); }
-.meter[data-level="raised"] .meter-bars i.is-on { border-color: var(--ink); background: var(--ink); }
-.meter[data-level="high"] { color: var(--risk-lead); }
-.meter[data-level="high"] .meter-bars i.is-on { border-color: var(--risk-lead); background: var(--risk-lead); }
 .marks-big { gap: .375rem; }
 .marks-big li, .marks-big li.hi { padding: 0; background: none; }
 .mark-btn { display: grid; justify-items: center; align-content: center; gap: .125rem; min-width: 3rem; min-height: 3rem; margin: 0; padding: .3125rem .4375rem .25rem; border: 0; border-radius: var(--r-ctl); background: var(--tint); color: var(--ink); cursor: pointer; }
@@ -616,7 +605,7 @@ button.mark-btn:active { transform: scale(.95); }
 .end-by .av { width: 1.5rem; height: 1.5rem; border-width: 1.5px; font-size: .75rem; }
 .end-by [data-x] { color: var(--ink); }
 .slim-t { font-weight: 700; font-variant-numeric: tabular-nums; }
-.tk-slim .meter { margin-right: auto; margin-left: var(--s-2); }
+.tk-slim .slim-t { margin-left: auto; }
 .words { display: grid; gap: var(--s-1); padding: var(--s-2) var(--s-4) var(--s-3); }
 
 /* a link: shown one time (a sign and two words), what to do with it as three signs, what it offers as three numerals */
@@ -654,7 +643,7 @@ button.mark-btn:active { transform: scale(.95); }
 .lg-marks li { display: flex; align-items: center; gap: var(--s-3); }
 .lg-marks .mark-btn { cursor: default; flex: none; min-width: 3.5rem; }
 
-/* rows: the name with its meter, the time with its ring, and the picture in small */
+/* rows: the name with its marks, the time with its ring, and the picture in small */
 .row-what { display: flex; flex-wrap: wrap; align-items: center; gap: .125rem var(--s-2); min-width: 0; }
 .row-name { display: inline-flex; align-items: center; gap: .375rem; min-width: 0; overflow-wrap: anywhere; }
 .row-name > .ic { flex: none; color: var(--ink2); }
@@ -822,6 +811,11 @@ button.mark-btn:active { transform: scale(.95); }
 .give-box { padding: var(--s-2) var(--s-3) var(--s-3); border-radius: var(--r-card); background: var(--tint); }
 .give-box .btn:not(.primary) { background-color: var(--card); }
 .notify-sub { font-size: var(--t-13); color: var(--ink2); line-height: 1.3; }
+/* the marks in a list row: signs only, the dangerous ones on the thin red */
+.marks-bare { display: inline-flex; align-items: center; gap: .25rem; margin-left: .25rem; vertical-align: middle; }
+.marks-bare .mark-s { display: inline-grid; place-items: center; width: 1.375rem; height: 1.375rem; padding: 0; border-radius: var(--r-tag); color: var(--ink2); }
+.marks-bare .mark-s.hi { color: var(--risk-lead); }
+.marks-bare .ic { width: 1rem; height: 1rem; }
 .wire-acc .dg-note { max-width: 6.5rem; margin-inline: auto; text-wrap: balance; }
 .give-box .give-what { margin: 0 0 var(--s-2); }
 .bar-home { border-top: 0; padding-bottom: var(--s-2); }
@@ -905,7 +899,7 @@ button.mark-btn:active { transform: scale(.95); }
   .tk-top, .marks li.hi { forced-color-adjust: none; }
   .nav-ind, .sync-dot { background: CanvasText; }
   .btn, .stack-rows, .ticket, .opts, .steps, .time-edit, .stamp, .marks li, .segs, .mark-btn, .bot { border: 1px solid CanvasText; }
-  .av.is-me, .av.is-done, .grid9 rect.is-lit, .meter-bars i.is-on { forced-color-adjust: none; }
+  .av.is-me, .av.is-done, .grid9 rect.is-lit { forced-color-adjust: none; }
 }
 
 /* Reduced motion: every change is an instant state change. */

@@ -29,7 +29,7 @@ Development: `typescript` (type check only) and `esbuild` (bundle). Versions are
 | `src/state.ts` | The store `S`, per-request and per-link interface state, selectors, messages, `emit()` |
 | `src/actions.ts` | Everything the app does: loading and polling, routing, approve, deny, stop, links, notifications, sign-in state |
 | `src/say.ts` | The pictures in words: the sentences behind every diagram, the accessible names of rows |
-| `src/icons.tsx`, `src/parts.tsx` | The signs; the access diagram, risk meter, marks, stamps, notes, two-step buttons |
+| `src/icons.tsx`, `src/parts.tsx` | The signs; the access diagram, marks, stamps, notes, two-step buttons |
 | `src/rows.tsx`, `src/dock.tsx` | Rows of the lists; messages and the pinned action bar |
 | `src/home.tsx`, `src/access.tsx`, `src/chooser.tsx`, `src/settings.tsx`, `src/signin.tsx` | The views (Home and History; one access through its stages; set-up of a link; Settings and the legend; sign-in and enrolment) |
 | `src/app.tsx`, `src/main.tsx` | The frame (masthead, navigation, the open view) and the start |

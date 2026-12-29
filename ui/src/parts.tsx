@@ -1,11 +1,11 @@
-// The pieces every view is made of: the access diagram (person, link, agent, approvals, target), the risk meter, the
+// The pieces every view is made of: the access diagram (person, link, agent, approvals, target), the marks, the
 // marks, stamps, notes and buttons. Signs and shapes carry the message; each sign has one or two words beside it, so
 // that nobody has to guess it, and no sentence stands where a sign can speak.
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { Icon, Ring, markIcon } from "./icons";
 import type { IconName } from "./icons";
-import { HIGH, MARKS, clean, initialOf, markMeans, markShort, parseMax, riskOf } from "./model";
+import { HIGH, MARKS, clean, initialOf, markMeans, markShort, parseMax } from "./model";
 import type { Entitlement, Link } from "./model";
 import { isMe, me } from "./state";
 import type { Arm, Note, Ui } from "./state";
@@ -109,18 +109,8 @@ export function ConfirmBox({ u, what, labels, onKeep, onYes }: { u: Ui; what: Ar
   );
 }
 
-// ---------------------------------------------------------------- risk
+// ---------------------------------------------------------------- marks
 
-/** Risk as a meter of three steps (the shape says the level, the colour repeats it) and the level in words. */
-export function Meter({ marks, bare }: { marks: string[] | null | undefined; bare?: boolean }) {
-  const level = riskOf(marks), n = level === "high" ? 3 : level === "raised" ? 2 : 0;
-  return (
-    <span class="meter" data-level={level}>
-      <span class="meter-bars" aria-hidden="true">{[1, 2, 3].map((i) => <i class={i <= n ? "is-on" : undefined} />)}</span>
-      {!bare && <span class="meter-w">{level === "high" ? "High risk" : level === "raised" ? "Medium risk" : "No special risk"}</span>}
-    </span>
-  );
-}
 /** Every mark this app knows, with what it means and its sign (for the legend). */
 export const MARK_WORDS: [string, string, IconName][] = Object.entries(MARKS).map(([x, means]) => [x, means, markIcon(x)]);
 /** The marks of an access in one order everywhere: the most dangerous first. */
@@ -148,9 +138,11 @@ export function MarksBig({ marks, u, onTip }: { marks: string[] | null; u: Ui; o
   );
 }
 /** The same marks small, for a row or a kind in a list: sign and word, nothing to press. */
-export function MarksSmall({ marks }: { marks: string[] | null | undefined }) {
+export function MarksSmall({ marks, bare }: { marks: string[] | null | undefined; bare?: boolean }) {
   const m = sortMarks(marks);
   if (!m.length) return null;
+  // a list row has room for the signs only; their words are one press away, on the page of the access
+  if (bare) return <span class="marks-s marks-bare" aria-hidden="true">{m.map((x) => <span class={"mark-s" + (HIGH.includes(x) ? " hi" : "")} data-mark={x}><Icon name={markIcon(x)} /></span>)}</span>;
   return <span class="marks-s">{m.map((x) => <span class={"mark-s" + (HIGH.includes(x) ? " hi" : "")} data-mark={x}><Icon name={markIcon(x)} /><b data-x="1">{markShort(x)}</b></span>)}</span>;
 }
 /** How often an agent can ask through a link: one speech sign per ask, filled when it was used, and the number in two words. */
@@ -275,7 +267,7 @@ export const Words = ({ say }: { say: string[] }) => <div class="words">{say.map
 
 // ---------------------------------------------------------------- one kind of access, and what a link offers
 
-/** One kind of access, in the same signs as everywhere: name and risk meter, the longest time, where it reaches, what it can do, the approvals it needs. */
+/** One kind of access, in the same signs as everywhere: name, the longest time, where it reaches, what it can do, the approvals it needs. */
 export function EntBlock({ e }: { e: Entitlement }) {
   const max = parseMax(e);
   const names = e.namespaces.includes("*") ? ["any"] : e.namespaces;
@@ -283,7 +275,7 @@ export function EntBlock({ e }: { e: Entitlement }) {
   return (
     <>
       <span class="ent-top">
-        <span class="row-what"><span class="ent-name" data-x="1">{clean(e.name)}</span> <Meter marks={e.marks} /></span>
+        <span class="row-what"><span class="ent-name" data-x="1">{clean(e.name)}</span></span>
         <span class="ent-max"><Ring /><span>if approved: up to <b data-x="1">{max ? dur(max) : e.max_ttl}</b></span></span>
       </span>
       <span class="ent-desc" data-x="1">{e.description || ""}</span>

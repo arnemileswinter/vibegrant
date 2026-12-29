@@ -12,7 +12,7 @@ import { Bar } from "./dock";
 import { Ago, Icon, Left, Ring } from "./icons";
 import { askedMore, clean, cutShort, kindRank, linkWord, keyText, nb, pastKey, pastWord, presets, riskOf, spanOf, whereText } from "./model";
 import type { Kind, Link, Req } from "./model";
-import { ArmBtn, Asks, Btn, ConfirmBox, MarksBig, DiagramEl, EndWord, EntBlock, FailLine, FreshIcon, Meter, NoteBox, Sr, Stamp, Words, ageOf, freshAge, useFocusKept } from "./parts";
+import { ArmBtn, Asks, Btn, ConfirmBox, MarksBig, DiagramEl, EndWord, EntBlock, FailLine, FreshIcon, NoteBox, Sr, Stamp, Words, ageOf, freshAge, useFocusKept } from "./parts";
 import type { ArmLabels } from "./parts";
 import { Notify } from "./home";
 import { ReqRow, linkDiagram, reqDiagram } from "./rows";
@@ -177,7 +177,7 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
       <>
         {deny.q}
         <p class="vh" id={"n-" + id}>{starts}</p>
-        {!u.arm && !busy && (need > 1 || level === "high") && <p class="bar-hint">{level === "high" && <b>High risk</b>}{(r.quorum || 1) > 1 && <span>{`${level === "high" ? " \u00b7 " : ""}approval ${r.approvals.length + 1} of ${r.quorum}${need > 1 ? ": no access yet" : ""}`}</span>}</p>}
+        {!u.arm && !busy && (r.quorum || 1) > 1 && <p class="bar-hint"><span>{`approval ${r.approvals.length + 1} of ${r.quorum}${need > 1 ? ": no access yet" : ""}`}</span></p>}
         <div class="tk-go" hidden={!!u.arm}>
           {busy ? <Btn key="arm" off={busy === "send" || busy === "cancelling"} onClick={() => cancelApprove(id)} data-act="cancel" data-k="arm">Cancel</Btn> : deny.btn}
           <Btn key="approve" class="primary approve" aria-describedby={`t-r w-${id} g-${id} n-${id}`} busy={!!busy} off={!!busy || !!u.arm} onClick={() => approve(id)} data-act="approve" data-k="approve" data-level={level}>
@@ -202,10 +202,11 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
 
   return (
     <>
-      {/* when the head has scrolled away, the name, the risk and the time stay in sight at the point of action */}
-      <div class="tk-slim" aria-hidden="true"><div data-level={level}><b>{clean(r.entitlement)}</b><Meter marks={r.marks} />{(kind === "ask" || kind === "mine") && <span class="slim-t">{dur(kind === "ask" ? sel : r.ttl_seconds)}</span>}{kind === "live" && <span class="slim-t"><Left until={r.expires as number} /> left</span>}</div></div>
-      {/* the head: what is asked. Its name, the catalogue's own short description and what it allows, how long, how risky
-          (a meter), and what it can do (one pictogram per mark, each with its one word) */}
+      {/* when the head has scrolled away, the name and the time stay in sight at the point of action */}
+      <div class="tk-slim" aria-hidden="true"><div data-level={level}><b>{clean(r.entitlement)}</b>{(kind === "ask" || kind === "mine") && <span class="slim-t">{dur(kind === "ask" ? sel : r.ttl_seconds)}</span>}{kind === "live" && <span class="slim-t"><Left until={r.expires as number} /> left</span>}</div></div>
+      {/* the head: what is asked. Its name, the catalogue's own short description and what it allows, how long, and what it can
+          do (one pictogram per mark, each with its words). The app gives no risk level of its own: the marks are what
+          the administrator set, and the surface is red when one of them is admin, secrets or node */}
       <div class="tk-top" data-level={level}>
         <div class="tk-head">
           <div class="tk-id">
@@ -217,7 +218,7 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
           {time}
         </div>
         {extra}
-        <div class="tk-risk"><Meter marks={r.marks} /><MarksBig marks={r.marks} u={u} onTip={(x) => toggleTip(id, x)} /></div>
+        {r.marks && r.marks.length > 0 && <div class="tk-risk"><MarksBig marks={r.marks} u={u} onTip={(x) => toggleTip(id, x)} /></div>}
       </div>
       {kind !== "past" && u.result && (
         <div class="result" role="status" tabIndex={-1} data-k="result">
@@ -256,7 +257,7 @@ function RequestCard({ r, kind, l }: { r: Req; kind: Kind; l: Link | null }) {
 // ---------------------------------------------------------------- a link: before any agent asked, and after it ended
 
 /**
- * What a link lets an agent ask for: the offered kinds, each in the signs of a set-up row (name and risk meter, the
+ * What a link lets an agent ask for: the offered kinds, each in the signs of a set-up row (name, the
  * longest time, where it reaches, what it can do, the approvals it needs), and how many asks are left: one small sign
  * per ask that the link allows, filled when it was used. More than eight: a numeral and one sign.
  */

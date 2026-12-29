@@ -1,12 +1,13 @@
 // The pictures in words. Every diagram is one labelled image: its name is these sentences, in the order of the
 // picture, and the same sentences open for everybody behind "Details". Rows of lists get their name here too.
-import { askedMore, clean, cutShort, durOfMax, enderOf, linkWord, markMeans, moreTimes, needsMany, orList, pastKey, pastWord, period, riskOf, riskWords, spanOf, timesWord, whereText } from "./model";
+import { askedMore, clean, cutShort, durOfMax, enderOf, linkWord, markMeans, moreTimes, needsMany, orList, pastKey, pastWord, period, riskWords, spanOf, timesWord, whereText } from "./model";
 import type { Kind, Link, Req } from "./model";
 import { S, entOf, isOpen, linkMarks, linkOf, mineLink, restOf, who } from "./state";
 import { agoText, at, clock, dur, durWords, shortDur } from "./time";
 
 const whose = (l: Link | null): string => (!l ? "a link" : mineLink(l) ? "your link" : `${clean(l.created_by)}\u2019s link`);
-const risk = (m: string[], none: string): string => (m.length ? `${riskOf(m) === "high" ? "High risk" : "Medium risk"}: ${m.map((x) => `${clean(x)} ${markMeans(x)}`).join("; ")}.` : none);
+// what the administrator marked, in words. The app gives no risk level of its own
+const risk = (m: string[], none: string): string => (m.length ? `Your administrator marked it: ${m.map((x) => `${clean(x)} ${markMeans(x)}`).join("; ")}.` : none);
 
 /** How an access ended, as sentences: who and when where the server knows. */
 export function endText(r: Req): string {
@@ -34,7 +35,7 @@ export function reqSay(r: Req, kind: Kind, sel: number): string[] {
       : kind === "past" ? (!r.expires ? `It asked for ${what}, for ${durWords(askedMore(r) || r.ttl_seconds)}.` : askedMore(r) ? `It asked for ${what}, for ${durWords(askedMore(r))}. A shorter time was approved: ${durWords(r.ttl_seconds)}.` : `It asked for ${what}. Access was approved for ${durWords(r.ttl_seconds)}.`)
         : `It asks for ${what}, for ${durWords(askedMore(r) || r.ttl_seconds)}.${askedMore(r) ? ` Another approver shortened it to ${durWords(r.ttl_seconds)}.` : ""}${sel && sel < r.ttl_seconds ? ` You chose ${durWords(sel)}.` : ""}`,
     `${period(r.description || "This kind of access is no longer in the catalogue")}${r.permissions ? ` Allows: ${period(r.permissions)}` : ""}`,
-    risk(m, "Your administrator marked no special risk on this kind of access."),
+    risk(m, "Your administrator set no marks on this kind of access."),
   ];
   if (kind === "ask") out.push(`Needs ${need === 1 ? "1 approval" : `${need} approvals`}.${got.length ? ` Approved by ${names}.` : ""}${open > 1 ? ` Open: yours and ${open - 1 === 1 ? "1 more" : `${open - 1} more`}, from ${others}. Access starts after the last approval.` : " Open: yours. Access starts at once when you approve."}`);
   else if (kind === "mine") out.push(`Needs ${need} approvals. Approved by ${names}. Open: ${open === 1 ? "1 approval" : `${open} approvals`}, from ${others}. No access yet.`);
@@ -57,7 +58,7 @@ export function linkSay(l: Link): string[] {
     out.push(word === "Closed" ? `Closed${l.revoked_by ? ` by ${who(clean(l.revoked_by))}` : ""}${l.revoked_at ? `, ${at(l.revoked_at)}` : ""}, before its end (${at(l.expires)}).${l.revoked_by ? "" : " Who closed it is not recorded."}` : word === "Used up" ? `Used up: agents asked ${timesWord(l.used)}, as often as it allowed.` : `Expired at ${at(l.expires)}. Agents asked ${timesWord(l.used)} of ${l.max_requests}.`);
   }
   out.push(`Each access can last: ${l.entitlements.map((n) => `${clean(n)} ${durOfMax(entOf(n))}`).join("; ")}.`);
-  out.push(risk(linkMarks(l), "No special risk marked."));
+  out.push(risk(linkMarks(l), "Your administrator set no marks on these kinds of access."));
   return out;
 }
 
