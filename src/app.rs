@@ -192,8 +192,19 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
     let root = s.settings.root();
     let page = axum::body::Bytes::from(page(&root));
     let st = AppState { s, sessions };
-    Router::new()
+    let home = root.clone();
+    // Under a path (`/vibegrant/`), the nested "/" answers `/vibegrant` only; the form with the slash at the
+    // end gets a route of its own.
+    let slash = (root != "/").then(|| (root.clone(), root.clone()));
+    let router = Router::new()
         // The page lives at `<root>app/`; its files are named relative to that.
+        // A person who types only the name of the host gets the app, not an empty page. This route is part
+        // of the app, so with VG_APP_LISTEN it answers on the app's listener only: the listener for agents
+        // stays silent at its root.
+        .route(
+            "/",
+            get(move || async move { Redirect::temporary(&format!("{home}app/")) }),
+        )
         .route(
             "/app",
             get(move || async move { Redirect::temporary(&format!("{root}app/")) }),
@@ -246,7 +257,15 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
         .route("/app/api/requests/{id}/revoke", post(revoke))
         .route("/app/api/links", get(links).post(link_start))
         .route("/app/api/links/{id}/revoke", post(link_revoke))
-        .route("/app/api/act/finish", post(act_finish))
+        .route("/app/api/act/finish", post(act_finish));
+    let router = match slash {
+        Some((at, to)) => router.route(
+            &at,
+            get(move || async move { Redirect::temporary(&format!("{to}app/")) }),
+        ),
+        None => router,
+    };
+    router
         // Every route above, and any added later, is behind the same-origin rule and the size limit.
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn_with_state(origin, guard::same_origin))
