@@ -110,6 +110,15 @@ where
         }
         Pin::new(&mut self.body).poll_frame(cx).map_err(Into::into)
     }
+
+    // As the upstream body says, so that an answer of known length is still sent with its length.
+    fn is_end_stream(&self) -> bool {
+        self.ended.is_none() || self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
 }
 
 /// Copies both ways until either side closes or the grant ends; then both connections are dropped.
@@ -124,16 +133,17 @@ where
     }
 }
 
+/// The grant a call names and the URI to forward it to, from the path and query as the client wrote them.
+/// A decoded path, parsed again, would turn `%2F`, `%3F` and `%23` in a resource name into a separator, a
+/// query and a fragment.
+fn target(upstream: &str, uri: &Uri) -> Option<(String, Result<Uri, axum::http::uri::InvalidUri>)> {
+    let (grant, rest) = uri.path().strip_prefix("/k8s/")?.split_once('/')?;
+    let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+    Some((grant.to_owned(), format!("{upstream}/{rest}{query}").parse()))
+}
+
 async fn forward(State(p): State<Proxy>, mut req: Request) -> Response {
-    // The path as the client wrote it. A decoded path, parsed again, would turn `%2F`, `%3F` and `%23` in a
-    // resource name into a separator, a query and a fragment.
-    let Some((grant, rest)) = req
-        .uri()
-        .path()
-        .strip_prefix("/k8s/")
-        .and_then(|p| p.split_once('/'))
-        .map(|(g, r)| (g.to_owned(), r.to_owned()))
-    else {
+    let Some((grant, uri)) = target(&p.upstream, req.uri()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let token = req
@@ -147,10 +157,8 @@ async fn forward(State(p): State<Proxy>, mut req: Request) -> Response {
         // Unknown grant and wrong token look the same: nothing answers without a valid grant.
         return StatusCode::NOT_FOUND.into_response();
     };
-    let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
-    let uri: Uri = match format!("{}/{rest}{query}", p.upstream).parse() {
-        Ok(u) => u,
-        Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+    let Ok(uri) = uri else {
+        return StatusCode::BAD_REQUEST.into_response();
     };
     let upgrading = req.headers().contains_key(header::UPGRADE);
     let client_upgrade = upgrading.then(|| hyper::upgrade::on(&mut req));
@@ -236,6 +244,36 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    /// F-21: the path and query reach the API server as the client wrote them.
+    #[test]
+    fn the_path_is_forwarded_as_sent() {
+        let up = "https://kubernetes.default.svc";
+        let fwd = |path: &str| {
+            let (grant, uri) = target(up, &path.parse().unwrap()).unwrap();
+            (grant, uri.unwrap().to_string())
+        };
+        assert_eq!(
+            fwd("/k8s/abc/api/v1/namespaces/shop/pods?watch=1&labelSelector=app%3Dweb"),
+            (
+                "abc".into(),
+                format!("{up}/api/v1/namespaces/shop/pods?watch=1&labelSelector=app%3Dweb")
+            )
+        );
+        // Encoded separators stay encoded: they are part of a name, not of the path's structure.
+        assert_eq!(
+            fwd("/k8s/abc/api/v1/namespaces/shop/configmaps/a%2Fb%3Fc%23d").1,
+            format!("{up}/api/v1/namespaces/shop/configmaps/a%2Fb%3Fc%23d")
+        );
+        assert_eq!(
+            fwd("/k8s/abc/apis/x/..%2F..%2Fsecrets").1,
+            format!("{up}/apis/x/..%2F..%2Fsecrets")
+        );
+        // An encoded grant ID is not decoded into one that exists.
+        assert_eq!(fwd("/k8s/ab%63/api").0, "ab%63");
+        assert!(target(up, &"/k8s/abc".parse().unwrap()).is_none());
+        assert!(target(up, &"/other/abc/api".parse().unwrap()).is_none());
+    }
 
     /// F-05: an upgraded stream (exec, port-forward) carries data while the grant lives and is closed on
     /// both sides the moment the grant ends.
