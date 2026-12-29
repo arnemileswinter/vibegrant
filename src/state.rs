@@ -149,7 +149,8 @@ pub struct State {
     decide: Mutex<()>,
     /// Revocations that are in force at the proxy but could not be written to KV yet: request -> person.
     unrecorded: Mutex<HashMap<String, String>>,
-    /// Leases minted for a grant that could not be recorded, and whose revocation failed as well.
+    /// Leases that no live grant names and that OpenBao could not revoke yet: minted for a grant that could
+    /// not be recorded, or of a grant that ended while OpenBao could not remove what it had created.
     orphans: Mutex<Vec<String>>,
     /// Whether OpenBao's Kubernetes engine failed when it was last used. In memory, of this instance.
     engine: std::sync::Mutex<Engine>,
@@ -1068,27 +1069,36 @@ impl State {
 
     /// Marks one request expired if, read again now and under the lock, it still is.
     async fn expire(&self, id: &RequestId) -> Result<()> {
-        let _g = self.decide.lock().await;
-        let Some((mut r, version)) = self.load(id).await? else {
-            return Ok(());
-        };
-        let t = now();
-        let lapsed = r.status == Status::Pending && r.created + PENDING_SECS < t;
-        let ended = r.status == Status::Approved && r.expires.is_some_and(|e| e <= t);
-        if !(lapsed || ended) {
-            return Ok(());
-        }
-        r.status = Status::Expired;
-        r.sealed = None;
-        match self.store(&r, version).await {
-            Ok(_) => {
-                event!("expired", request = id);
-                Ok(())
+        let lease = {
+            let _g = self.decide.lock().await;
+            let Some((mut r, version)) = self.load(id).await? else {
+                return Ok(());
+            };
+            let t = now();
+            let lapsed = r.status == Status::Pending && r.created + PENDING_SECS < t;
+            let ended = r.status == Status::Approved && r.expires.is_some_and(|e| e <= t);
+            if !(lapsed || ended) {
+                return Ok(());
             }
-            // It changed in this very moment; the next sweep looks again.
-            Err(e) if e.is::<Conflict>() => Ok(()),
-            Err(e) => Err(e),
+            r.status = Status::Expired;
+            r.sealed = None;
+            match self.store(&r, version).await {
+                Ok(_) => event!("expired", request = id),
+                // It changed in this very moment; the next sweep looks again.
+                Err(e) if e.is::<Conflict>() => return Ok(()),
+                Err(e) => return Err(e),
+            }
+            r.lease_id.filter(|_| ended)
+        };
+        // OpenBao ends the lease itself. If it could not delete the ServiceAccount and the binding then, the
+        // lease is still there: ask again until it is gone. A lease that is gone answers with success.
+        if let Some(lease) = lease
+            && let Err(e) = self.revoke_lease(&lease).await
+        {
+            warn!(request = %id, lease, error = %format!("{e:#}"), "the grant has ended, but OpenBao has not removed what it created for it");
+            self.orphans.lock().await.push(lease);
         }
+        Ok(())
     }
 
     /// Finishes what a fault left open: revocations not yet recorded, leases not yet revoked.
@@ -1116,7 +1126,7 @@ impl State {
         let orphans: Vec<String> = std::mem::take(&mut *self.orphans.lock().await);
         for lease in orphans {
             if let Err(e) = self.revoke_lease(&lease).await {
-                warn!(lease, error = %format!("{e:#}"), "an unrecorded lease is still not revoked");
+                warn!(lease, error = %format!("{e:#}"), "a lease is still not revoked");
                 self.orphans.lock().await.push(lease);
             }
         }
