@@ -118,7 +118,9 @@ Ask for the least access and the shortest time that does the job: the person see
    curl -sS {base}/requests -F 'public_key=<vibegrant.pub' -F entitlement={example} \
      -F namespace= -F ttl=1h --form-string 'reason=...'
 
-   The answer holds your request "id". Tell your user that a request awaits their approval.
+   The answer holds your request "id" and "key_fingerprint". Tell your user that a request awaits their
+   approval, and show them the first 16 characters of the fingerprint: the approval screen shows the same
+   16 as "Agent key", which is how they tell your request from one that somebody else made with this link.
 
 3. Poll every 5 seconds until "status" is no longer "pending" (requests lapse after an hour). The first
    answer with "approved" carries "kubeconfig_cms", and only that one, so always save the answer:
