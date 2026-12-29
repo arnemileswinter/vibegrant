@@ -436,6 +436,9 @@ async fn an_approval_is_stored_with_its_passkey_evidence() {
     let approval = &rec["approvals"][0];
     assert_eq!(approval["person"], "alice");
     assert_eq!(approval["grant_hash"], start["summary"]["grant_hash"]);
+    // The record keeps what the agent asked for beside the shorter time that was approved.
+    assert_eq!(rec["grant"]["ttl_secs"], 1800);
+    assert_eq!(rec["asked_ttl_secs"], 3600);
     let ev = &approval["evidence"];
     assert_eq!(ev["credential_id"], B64.encode(&phone.id));
     assert_eq!(ev["challenge"], start["options"]["publicKey"]["challenge"]);
@@ -1007,6 +1010,11 @@ async fn closing_a_link_ends_its_pending_requests() {
     assert_eq!(rec["status"], "denied");
     assert_eq!(rec["denied_reason"], "link_revoked");
     assert_eq!(rec["denied_by"], "alice");
+    assert!(rec["denied_at"].as_u64().is_some(), "the time of a denial is recorded");
+    // Who closed the link, and when, is part of the link's record.
+    let link = stored(&mock, &format!("links/{}", pending.link));
+    assert_eq!(link["revoked_by"], "alice");
+    assert!(link["revoked_at"].as_u64().is_some());
     assert_eq!(
         stored(&mock, &format!("requests/{}", approved.id))["status"],
         "approved"

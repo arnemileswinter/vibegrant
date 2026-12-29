@@ -430,6 +430,8 @@ impl State {
             max_requests,
             used: 0,
             revoked: false,
+            revoked_by: None,
+            revoked_at: None,
         };
         self.bao.put_cas(&format!("links/{}", link.id), &link, 0).await?;
         event!(
@@ -494,6 +496,8 @@ impl State {
                 break;
             }
             l.revoked = true;
+            l.revoked_by = Some(by.to_owned());
+            l.revoked_at = Some(now());
             // An agent's request may count a use of the link at the same moment; then start over.
             match self.bao.put_cas(&format!("links/{id}"), &l, version).await {
                 Ok(_) => {
@@ -526,6 +530,7 @@ impl State {
         r.status = Status::Denied;
         r.denied_by = by.map(str::to_owned);
         r.denied_reason = Some("link_revoked".into());
+        r.denied_at = Some(now());
         match self.store(&r, version).await {
             Ok(_) => {
                 event!(
@@ -625,6 +630,7 @@ impl State {
             approvals: vec![],
             denied_by: None,
             denied_reason: None,
+            denied_at: None,
             revoked_by: None,
             revoked_at: None,
             lease_id: None,
@@ -633,6 +639,7 @@ impl State {
             expires: None,
             sealed: None,
             delivered: false,
+            asked_ttl_secs: Some(ask.ttl.as_secs()),
         };
         self.bao.put_cas(&format!("requests/{id}"), &r, 0).await?;
         event!(
@@ -886,6 +893,7 @@ impl State {
         }
         r.status = Status::Denied;
         r.denied_by = Some(by.to_owned());
+        r.denied_at = Some(now());
         self.store(&r, version)
             .await
             .map_err(|e| if e.is::<Conflict>() { conflict(CHANGED) } else { e })?;

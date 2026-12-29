@@ -806,6 +806,7 @@ async fn requests(State(st): State<AppState>, headers: HeaderMap) -> Response {
                 "cluster_wide": e.map(|e| e.cluster_wide),
                 "namespace": r.grant.namespace,
                 "ttl_seconds": r.grant.ttl_secs,
+                "asked_ttl_seconds": r.asked_ttl_secs,
                 "reason": r.reason,
                 "key_fingerprint": r.grant.key_fingerprint,
                 "approvals": r.approvals.iter().map(|a| &a.person).collect::<Vec<_>>(),
@@ -818,6 +819,7 @@ async fn requests(State(st): State<AppState>, headers: HeaderMap) -> Response {
                 "service_account": r.service_account,
                 "denied_by": r.denied_by,
                 "denied_reason": r.denied_reason,
+                "denied_at": r.denied_at,
                 "revoked_by": r.revoked_by,
                 "revoked_at": r.revoked_at,
             })
@@ -986,6 +988,7 @@ async fn links(State(st): State<AppState>, headers: HeaderMap) -> Response {
                         "id": l.id, "created_by": l.created_by, "created": l.created, "expires": l.expires,
                         "entitlements": l.entitlements, "max_requests": l.max_requests, "used": l.used,
                         "usable": l.usable(now()), "revoked": l.revoked,
+                        "revoked_by": l.revoked_by, "revoked_at": l.revoked_at,
                     })
                 })
                 .collect::<Vec<_>>(),
