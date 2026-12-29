@@ -134,8 +134,12 @@ The kubeconfig works until its ttl ends or the person revokes it; commands still
 port-forward, watch) are cut off, and kubectl answers from then on that you must be logged in to the server:
 "{ended}". If you need more, ask again through a new link. If an answer has
 status 429, wait as many seconds as its Retry-After header says and repeat the call.
+
+kubectl get --raw takes its path from the root of the server, not from the address in the kubeconfig. Write the
+path of that address in front of it: kubectl get --raw {root}k8s/<id>/version (with the "id" of your request).
 "#,
         ended = crate::ended::MESSAGE,
+        root = s.settings.root(),
     );
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
 }

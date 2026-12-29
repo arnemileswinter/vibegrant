@@ -61,6 +61,11 @@ one. Streams in progress (exec, logs, watch) are not timed; they end with their 
 
 ### kubectl through the proxy
 
+The kubeconfig's `server` is `<public URL>/k8s/<request id>`. Typed commands and discovery are built below that
+address. `kubectl get --raw <path>` replaces the whole path of `server` with `<path>`, so the call no longer
+names its grant and gets the `404` of any call without one. The path of `server` goes in front:
+`kubectl get --raw /k8s/<request id>/apis/batch/v1/namespaces/shop/cronjobs`. The link's instructions say so.
+
 For a day after a grant has ended (its time is up, or it was revoked), the proxy answers a call that carries
 that grant's own token with `401` and a Kubernetes `Status`, "this grant has ended; ask for a new one through a
 new link", which `kubectl` prints as `You must be logged in to the server (...)`. Where `kubectl` first asks for

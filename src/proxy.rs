@@ -416,6 +416,41 @@ mod tests {
         assert_eq!(call("tok-2").await.status(), 404);
     }
 
+    /// kubectl builds the address of a typed call and of discovery below the kubeconfig's `server`, which
+    /// is `<public URL>/k8s/<grant>`. For `kubectl get --raw <path>` it replaces the whole path of `server`
+    /// with `<path>`, so the grant is no longer named and the call is one without a grant. The path that
+    /// works is the one with the path of `server` written in front.
+    #[tokio::test]
+    async fn kubectl_raw_paths_need_the_path_of_the_server_in_front() {
+        for (public_url, root) in [
+            ("https://grant.example.org", ""),
+            ("https://grant.example.org/vibegrant", "/vibegrant"),
+        ] {
+            let (base, id, _s, seen) = proxy_with_a_grant(public_url).await;
+            let cronjob = "/apis/batch/v1/namespaces/shop/cronjobs/nightly";
+            let forwarded = |path: String| {
+                let seen = seen.clone();
+                let url = format!("{base}{path}");
+                async move {
+                    let before = seen.lock().unwrap().len();
+                    let status = get(url, "tok-1").await.status().as_u16();
+                    let new = seen.lock().unwrap()[before..].to_vec();
+                    (status, new)
+                }
+            };
+            let reached = |path: &str| (200, vec![(path.to_owned(), "Bearer tok-1".to_owned())]);
+
+            // `kubectl get cronjob -n shop nightly`: discovery, then the object.
+            for path in ["/api?timeout=32s", "/apis?timeout=32s", cronjob] {
+                assert_eq!(forwarded(format!("{root}/k8s/{id}{path}")).await, reached(path));
+            }
+            // `kubectl get --raw /apis/batch/...`: the grant is not in what kubectl sends.
+            assert_eq!(forwarded(cronjob.to_owned()).await, (404, vec![]));
+            // `kubectl get --raw <path of server>/apis/batch/...`.
+            assert_eq!(forwarded(format!("{root}/k8s/{id}{cronjob}")).await, reached(cronjob));
+        }
+    }
+
     /// F-21: the path and query reach the API server as the client wrote them.
     #[test]
     fn the_path_is_forwarded_as_sent() {
