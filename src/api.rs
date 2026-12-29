@@ -131,9 +131,11 @@ Ask for the least access and the shortest time that does the job: the person see
    kubectl get ns
 
 The kubeconfig works until its ttl ends or the person revokes it; commands still running then (exec, logs -f,
-port-forward, watch) are cut off. If you need more, ask again through a new link. If an answer has status 429,
-wait as many seconds as its Retry-After header says and repeat the call.
-"#
+port-forward, watch) are cut off, and kubectl answers from then on that you must be logged in to the server:
+"{ended}". If you need more, ask again through a new link. If an answer has
+status 429, wait as many seconds as its Retry-After header says and repeat the call.
+"#,
+        ended = crate::ended::MESSAGE,
     );
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
 }

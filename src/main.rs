@@ -2,6 +2,7 @@ mod api;
 mod app;
 mod bao;
 mod config;
+mod ended;
 mod guard;
 #[cfg(test)]
 mod hardening_tests;

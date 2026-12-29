@@ -59,6 +59,15 @@ proxy cannot add a header; there the limits stay per proxy.
 A connection that does not send its request headers within 30 seconds is closed, also an idle kept-alive
 one. Streams in progress (exec, logs, watch) are not timed; they end with their grant.
 
+### kubectl through the proxy
+
+For a day after a grant has ended (its time is up, or it was revoked), the proxy answers a call that carries
+that grant's own token with `401` and a Kubernetes `Status`, "this grant has ended; ask for a new one through a
+new link", which `kubectl` prints as `You must be logged in to the server (...)`. Where `kubectl` first asks for
+the API groups it prints its own text for a `401` instead. Any other call to a grant that has ended, with no
+token or another one, gets `404` like a grant that never was. vibegrant keeps the SHA-256 of the token for
+this, in memory, as the grant's record in OpenBao does.
+
 ### Serving under a path
 
 `VG_PUBLIC_URL` may have a path, for example `https://example.org/vibegrant`. Links, the proxy address in the
