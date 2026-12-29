@@ -11,7 +11,7 @@ use axum::{
     extract::{DefaultBodyLimit, FromRequest, Path, State},
     http::{HeaderMap, StatusCode, header},
     middleware,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -189,15 +189,18 @@ pub struct AppState {
 
 pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
     let origin: Arc<str> = s.settings.web_origin().into();
+    let root = s.settings.root();
+    let page = axum::body::Bytes::from(page(&root));
     let st = AppState { s, sessions };
     Router::new()
+        // The page lives at `<root>app/`; its files are named relative to that.
         .route(
             "/app",
-            get(|| async { asset("text/html; charset=utf-8", include_str!("../app/index.html")) }),
+            get(move || async move { Redirect::temporary(&format!("{root}app/")) }),
         )
         .route(
             "/app/",
-            get(|| async { asset("text/html; charset=utf-8", include_str!("../app/index.html")) }),
+            get(move || async move { asset("text/html; charset=utf-8", page) }),
         )
         .route(
             "/app/sw.js",
@@ -210,6 +213,22 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
         .route(
             "/app/manifest.webmanifest",
             get(|| async { asset("application/manifest+json", include_str!("../app/manifest.webmanifest")) }),
+        )
+        .route(
+            "/app/app.css",
+            get(|| async { asset("text/css; charset=utf-8", include_str!("../app/app.css")) }),
+        )
+        .route(
+            "/app/icon.svg",
+            get(|| async { asset("image/svg+xml", include_str!("../app/icon.svg")) }),
+        )
+        .route(
+            "/app/icon-192.png",
+            get(|| async { asset("image/png", include_bytes!("../app/icon-192.png").as_slice()) }),
+        )
+        .route(
+            "/app/icon-512.png",
+            get(|| async { asset("image/png", include_bytes!("../app/icon-512.png").as_slice()) }),
         )
         .route("/app/api/enrol/start", post(enrol_start))
         .route("/app/api/enrol/finish", post(enrol_finish))
@@ -234,16 +253,40 @@ pub fn routes(s: Shared, sessions: Arc<Sessions>) -> Router {
         .with_state(st)
 }
 
-fn asset(ct: &'static str, body: &'static str) -> Response {
+fn asset(ct: &'static str, body: impl IntoResponse) -> Response {
     (
         [
             (header::CONTENT_TYPE, ct),
             (header::CACHE_CONTROL, "no-cache"),
-            (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"),
+            (header::HeaderName::from_static("content-security-policy"), "default-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"),
         ],
         body,
     )
         .into_response()
+}
+
+/// The page of the app with the public root written into it. The app reads the root from the one `meta` tag
+/// and builds every address from it. The addresses of the page's own files are written out in full, so they
+/// load whether or not the page was asked for with a slash at its end. The root comes from the
+/// configuration, never from a request.
+fn page(root: &str) -> String {
+    let root = root
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;");
+    include_str!("../app/index.html")
+        .replace(
+            r#"<meta name="vibegrant-root" content="">"#,
+            &format!(r#"<meta name="vibegrant-root" content="{root}">"#),
+        )
+        .replace(r#"="./"#, &format!(r#"="{root}app/"#))
+}
+
+/// The session cookie, sent only to the app: its path is `<root>app`.
+fn session_cookie(root: &str, value: &str, max_age: u64) -> String {
+    format!("{COOKIE}={value}; Path={root}app; HttpOnly; Secure; SameSite=Strict; Max-Age={max_age}")
 }
 
 // ---- errors
@@ -385,7 +428,7 @@ async fn start_session(st: &AppState, person: &str, cred: &[u8]) -> Response {
             checked: now(),
         },
     );
-    let cookie = format!("{COOKIE}={id}; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age={SESSION_SECS}");
+    let cookie = session_cookie(&st.s.settings.root(), &id, SESSION_SECS);
     ([(header::SET_COOKIE, cookie)], Json(json!({ "person": person }))).into_response()
 }
 
@@ -594,7 +637,7 @@ async fn logout(State(st): State<AppState>, headers: HeaderMap) -> Response {
     if let Ok(person) = signed_in(&st, &headers).await {
         st.sessions.sessions.lock().await.retain(|_, s| s.person != person);
     }
-    let cookie = format!("{COOKIE}=; Path=/app; HttpOnly; Secure; SameSite=Strict; Max-Age=0");
+    let cookie = session_cookie(&st.s.settings.root(), "", 0);
     ([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response()
 }
 
@@ -753,6 +796,7 @@ async fn requests(State(st): State<AppState>, headers: HeaderMap) -> Response {
             let e = st.s.catalogue.entitlements.get(&r.grant.entitlement);
             json!({
                 "id": r.id,
+                "link": r.link,
                 "status": r.status,
                 "created": r.created,
                 "entitlement": r.grant.entitlement,
@@ -765,11 +809,14 @@ async fn requests(State(st): State<AppState>, headers: HeaderMap) -> Response {
                 "reason": r.reason,
                 "key_fingerprint": r.grant.key_fingerprint,
                 "approvals": r.approvals.iter().map(|a| &a.person).collect::<Vec<_>>(),
+                "approval_times": r.approvals.iter().map(|a| a.at).collect::<Vec<_>>(),
                 "quorum": e.map(|e| e.quorum),
+                "approvers": st.s.catalogue.approvers_of(&r.grant.entitlement),
                 "approved_by_me": r.approvals.iter().any(|a| a.person == person),
                 "expires": r.expires,
                 "delivered": r.delivered,
                 "service_account": r.service_account,
+                "denied_by": r.denied_by,
                 "denied_reason": r.denied_reason,
                 "revoked_by": r.revoked_by,
                 "revoked_at": r.revoked_at,
@@ -999,6 +1046,42 @@ async fn link_revoke(State(st): State<AppState>, headers: HeaderMap, Path(id): P
     match st.s.revoke_link(&id, &person).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => refused(e),
+    }
+}
+
+#[cfg(test)]
+mod public_root {
+    use super::*;
+
+    #[test]
+    fn the_page_names_the_public_root_and_its_files_in_full() {
+        assert!(
+            include_str!("../app/index.html").contains(r#"<meta name="vibegrant-root" content="">"#),
+            "app/index.html lost the tag that the server fills in"
+        );
+        let at_root = page("/");
+        assert!(at_root.contains(r#"<meta name="vibegrant-root" content="/">"#));
+        assert!(at_root.contains(r#"<script src="/app/app.js">"#) && at_root.contains(r#"href="/app/app.css""#));
+        let under = page("/vibegrant/");
+        assert!(under.contains(r#"<meta name="vibegrant-root" content="/vibegrant/">"#));
+        assert!(under.contains(r#"<script src="/vibegrant/app/app.js">"#));
+        assert!(under.contains(r#"href="/vibegrant/app/manifest.webmanifest""#));
+        assert!(!under.contains(r#"="./"#), "an address was left relative");
+    }
+
+    #[test]
+    fn the_root_is_escaped_in_the_page() {
+        let p = page("/a&b'c\"d<e>/");
+        assert!(p.contains(r#"<meta name="vibegrant-root" content="/a&amp;b&#39;c&quot;d&lt;e&gt;/">"#));
+        assert!(p.contains(r#"<script src="/a&amp;b&#39;c&quot;d&lt;e&gt;/app/app.js">"#));
+        assert!(!p.contains("b'c") && !p.contains("d<e"));
+    }
+
+    #[test]
+    fn the_session_cookie_is_for_the_app_under_the_public_root() {
+        assert!(session_cookie("/", "x", 60).contains("; Path=/app; "));
+        let c = session_cookie("/vibegrant/", "x", 60);
+        assert!(c.starts_with("vibegrant_session=x; Path=/vibegrant/app; HttpOnly; Secure; SameSite=Strict"));
     }
 }
 

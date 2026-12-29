@@ -127,6 +127,12 @@ impl Settings {
     pub fn origin(&self) -> String {
         self.public_url.as_str().trim_end_matches('/').to_owned()
     }
+
+    /// The path of the public URL with a slash at both ends: `/`, or `/vibegrant/` for
+    /// `https://example.org/vibegrant`. Everything vibegrant serves is public below it.
+    pub fn root(&self) -> String {
+        format!("{}/", self.public_url.path().trim_end_matches('/'))
+    }
 }
 
 pub fn push_hosts(list: &str) -> Result<Vec<String>> {
@@ -345,6 +351,34 @@ marks = ["exec", "writes"]
         }
         assert!(Catalogue::parse(&SAMPLE.replace("vibegrant-read", "vibegrant-read/../x")).is_err());
         assert!(Catalogue::parse(&SAMPLE.replace("[persons.bob]", "[persons.bob]\n[persons.\"Zoë Ødegård\"]")).is_ok());
+    }
+
+    #[test]
+    fn the_public_root_is_the_path_of_the_public_url() {
+        let at = |url: &str| {
+            let mut s = settings();
+            s.public_url = url.parse().unwrap();
+            (s.root(), s.origin(), s.web_origin())
+        };
+        let host = "https://grant.example.org".to_owned();
+        assert_eq!(
+            at("https://grant.example.org"),
+            ("/".into(), host.clone(), host.clone())
+        );
+        assert_eq!(
+            at("https://grant.example.org/"),
+            ("/".into(), host.clone(), host.clone())
+        );
+        let under = format!("{host}/vibegrant");
+        assert_eq!(
+            at("https://grant.example.org/vibegrant"),
+            ("/vibegrant/".into(), under.clone(), host.clone())
+        );
+        assert_eq!(
+            at("https://grant.example.org/vibegrant/"),
+            ("/vibegrant/".into(), under, host.clone())
+        );
+        assert_eq!(at("https://grant.example.org/a/b").0, "/a/b/");
     }
 
     #[test]
