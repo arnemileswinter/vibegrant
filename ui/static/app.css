@@ -800,7 +800,6 @@ button.mark-btn:active { transform: scale(.95); }
 .tk-go > .btn[data-arm="revoke"], .tk-go > .btn[data-k="done"], .tk-go > .btn[data-arm="deny"] { flex: 1 1 0; }
 .tk-go > .btn[data-k="done"]:only-child { flex: 1 1 100%; }
 .row-dg > .row-ago, .row-dg > .askn { margin-right: 1.75rem; }
-#view-now.is-side .bar-home { padding-top: var(--s-3); }
 .scope-line { margin-inline: var(--s-1); }
 .end.result .end-word { padding: 0; }
 .tk-time { margin-left: auto; }
@@ -817,7 +816,9 @@ button.mark-btn:active { transform: scale(.95); }
 .opt-box { min-width: 0; }
 .notify-link { margin: var(--s-3) var(--s-4) 0; border: 0; box-shadow: none; background: var(--tint); }
 .notify-link .btn.quiet { display: none; }
-@media (min-width: 56rem) { .bar-home { padding-top: var(--s-3); } }
+.give-box { padding: var(--s-2) var(--s-3) var(--s-3); border: 1px solid var(--card-edge); border-radius: var(--r-card); background: var(--card); box-shadow: var(--shadow); }
+.give-box .give-what { margin: 0 0 var(--s-2); }
+.bar-home { border-top: 0; padding-bottom: var(--s-2); }
 /* ---------- motion: shows where something went, or that something is in progress ---------- */
 @keyframes press { from { opacity: 0; transform: scale(1.18); } to { opacity: 1; transform: none; } }
 @keyframes pop { from { transform: scale(.4); opacity: 0; } to { transform: none; opacity: 1; } }

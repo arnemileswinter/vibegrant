@@ -55,6 +55,9 @@ export const MARKS: Record<string, string> = {
   exec: "runs commands inside running apps",
   writes: "changes and deletes things",
 };
+/** The same marks in two plain words, for the sign itself: a person who does not know Kubernetes reads these. */
+export const MARK_SHORT: Record<string, string> = { admin: "full rights", secrets: "reads secrets", node: "reaches servers", exec: "runs commands", writes: "changes things" };
+export const markShort = (x: string): string => MARK_SHORT[x] || clean(x);
 export const markMeans = (x: string): string => MARKS[x] || "a risk that your administrator marked";
 export const riskOf = (marks: string[] | null | undefined): Risk => { const m = marks || []; return m.some((x) => HIGH.includes(x)) ? "high" : m.length ? "raised" : "none"; };
 export const riskWords = (marks: string[] | null | undefined): string => { const m = marks || []; return !m.length ? "no special risk marked" : `${riskOf(m) === "high" ? "high risk" : "risk"}: ${m.join(", ")}`; };

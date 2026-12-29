@@ -104,7 +104,7 @@ function Details({ r, u, kind, sel }: { r: Req; u: Ui; kind: Kind; sel: number }
 }
 /** How an access ended: the loudest thing on an ended view, where the time was, with who did it and when where the server knows. */
 function End({ r, u }: { r: Req; u: Ui }) {
-  const { p, when } = endOf(r, at), other = p && !isMe(p) ? p : null;
+  const { p, when } = endOf(r, at), other = p ? (isMe(p) ? "you" : p) : null;
   return (
     <div class="tk-time end result" role="status" tabIndex={-1} data-k="result">
       <EndWord s={pastKey(r)} word={pastWord(r)} age={freshAge(u, r.status)} />{" "}

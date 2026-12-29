@@ -11,7 +11,7 @@ import { clean, endedAt } from "./model";
 import type { Req } from "./model";
 import { Btn, NoteBox, Sr, useFocusKept } from "./parts";
 import { LinkList, ReqList } from "./rows";
-import { S, emit, isWide, me, mineLink } from "./state";
+import { S, emit, isWide, me, mineLink, toast } from "./state";
 import { calm, day, dur, parseDur } from "./time";
 import { cancelCeremony } from "./webauthn";
 
@@ -97,6 +97,8 @@ const notifyOnTop = (): boolean => S.loaded && pushOff() && !(onIOS() && !standa
 export function Notify({ link }: { link?: boolean }) {
   const p = S.push;
   // on Home a "not now" is kept; at a new link the state shows again, because a request is about to come
+  // the notice leaves when it worked; a short message says that it worked (leaving alone could also mean "not now")
+  const turnOn = async () => { await togglePush(); if (S.push.state === "on") { toast("Notifications are on for this device."); emit(); } };
   if (link ? !(S.loaded && pushOff() && !(onIOS() && !standalone())) || isWide() : !notifyOnTop()) return null;
   return (
     <section id="notify" class={link ? "notify notify-link" : "notify"} aria-labelledby="notify-h">
@@ -106,7 +108,7 @@ export function Notify({ link }: { link?: boolean }) {
         {p.note && p.note.kind === "err" && <p class="fail-line" role="alert">{`${p.note.lead} ${p.note.text}`}</p>}
       </div>
       <div class="notify-go">
-        <Btn class="primary" busy={p.busy} onClick={togglePush} aria-describedby="notify-what" data-k="notify-on">Turn on</Btn>
+        <Btn class={link ? "" : "primary"} busy={p.busy} onClick={turnOn} aria-describedby="notify-what" data-k="notify-on">Turn on</Btn>
         <Btn class="quiet" aria-label="Not now" onClick={() => { saveSteps({ ...stepsState(), push: "skipped" }); emit(); }} data-k="notify-skip"><Icon name="x" /></Btn>
         <Sr><span id="notify-what">Without notifications you see a request only while vibegrant is open.</span></Sr>
       </div>
@@ -201,7 +203,9 @@ export function Home({ side }: { side: boolean }) {
       <Scope id="scope-now" />
       <Bar home side={side}>
         {making.note("give-note")}
-        {/* what one press makes, in words, before the press */}
+        {/* what one press makes, before the press. Common region: the line and its two buttons are one card,
+            so the line reads as "this is what New link makes" and not as a state of the page */}
+        <div class="give-box">
         <p class="give-what" id="give-what">
           <Sr>Makes a link for your agent. Through it the agent can ask for </Sr>
           {d.entitlements.length
@@ -211,6 +215,7 @@ export function Home({ side }: { side: boolean }) {
         <div class="tk-go">
           <Btn id="give-now" class={side || L.need.length ? "" : "primary"} busy={making.busy} off={making.busy} onClick={giveNow} aria-describedby="give-what">{making.label || [<Icon name="link" />, <Icon name="arrow" />, <Icon name="robot" />, "New link"]}</Btn>
           <a class="btn" href="#give" id="give" aria-label="Another link: choose what it offers and its limits"><Icon name="choose" />Choose</a>
+        </div>
         </div>
       </Bar>
     </>

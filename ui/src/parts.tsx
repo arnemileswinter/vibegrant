@@ -5,7 +5,7 @@ import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { Icon, Ring, markIcon } from "./icons";
 import type { IconName } from "./icons";
-import { HIGH, MARKS, clean, initialOf, markMeans, parseMax, riskOf } from "./model";
+import { HIGH, MARKS, clean, initialOf, markMeans, markShort, parseMax, riskOf } from "./model";
 import type { Entitlement, Link } from "./model";
 import { isMe, me } from "./state";
 import type { Arm, Note, Ui } from "./state";
@@ -139,7 +139,7 @@ export function MarksBig({ marks, u, onTip }: { marks: string[] | null; u: Ui; o
         {m.map((x) => (
           <li class={HIGH.includes(x) ? "hi" : undefined}>
             <button type="button" class="mark-btn" aria-expanded={open === x ? "true" : "false"} aria-label={`${clean(x)}: ${markMeans(x)}`} onClick={() => onTip(x)}
-              data-act="tip" data-mark={x} data-k={"tip-" + clean(x)}><Icon name={markIcon(x)} /><b data-x="1">{clean(x)}</b></button>
+              data-act="tip" data-mark={x} data-k={"tip-" + clean(x)}><Icon name={markIcon(x)} /><b data-x="1">{markShort(x)}</b></button>
           </li>
         ))}
       </ul>
@@ -151,7 +151,7 @@ export function MarksBig({ marks, u, onTip }: { marks: string[] | null; u: Ui; o
 export function MarksSmall({ marks }: { marks: string[] | null | undefined }) {
   const m = sortMarks(marks);
   if (!m.length) return null;
-  return <span class="marks-s">{m.map((x) => <span class={"mark-s" + (HIGH.includes(x) ? " hi" : "")} data-mark={x}><Icon name={markIcon(x)} /><b data-x="1">{clean(x)}</b></span>)}</span>;
+  return <span class="marks-s">{m.map((x) => <span class={"mark-s" + (HIGH.includes(x) ? " hi" : "")} data-mark={x}><Icon name={markIcon(x)} /><b data-x="1">{markShort(x)}</b></span>)}</span>;
 }
 /** How often an agent can ask through a link: one speech sign per ask, filled when it was used, and the number in two words. */
 export function Asks({ l }: { l: Link }) {

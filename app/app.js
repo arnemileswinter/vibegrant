@@ -470,6 +470,8 @@
     exec: "runs commands inside running apps",
     writes: "changes and deletes things"
   };
+  var MARK_SHORT = { admin: "full rights", secrets: "reads secrets", node: "reaches servers", exec: "runs commands", writes: "changes things" };
+  var markShort = (x3) => MARK_SHORT[x3] || clean(x3);
   var markMeans = (x3) => MARKS[x3] || "a risk that your administrator marked";
   var riskOf = (marks) => {
     const m3 = marks || [];
@@ -1964,7 +1966,7 @@
           "data-k": "tip-" + clean(x3),
           children: [
             /* @__PURE__ */ a3(Icon, { name: markIcon(x3) }),
-            /* @__PURE__ */ a3("b", { "data-x": "1", children: clean(x3) })
+            /* @__PURE__ */ a3("b", { "data-x": "1", children: markShort(x3) })
           ]
         }
       ) })) }),
@@ -1980,7 +1982,7 @@
     if (!m3.length) return null;
     return /* @__PURE__ */ a3("span", { class: "marks-s", children: m3.map((x3) => /* @__PURE__ */ a3("span", { class: "mark-s" + (HIGH.includes(x3) ? " hi" : ""), "data-mark": x3, children: [
       /* @__PURE__ */ a3(Icon, { name: markIcon(x3) }),
-      /* @__PURE__ */ a3("b", { "data-x": "1", children: clean(x3) })
+      /* @__PURE__ */ a3("b", { "data-x": "1", children: markShort(x3) })
     ] })) });
   }
   function Asks({ l: l3 }) {
@@ -2467,6 +2469,13 @@
   var notifyOnTop = () => S2.loaded && pushOff() && !(onIOS() && !standalone()) && !stepsState().push && inUse();
   function Notify({ link }) {
     const p3 = S2.push;
+    const turnOn = async () => {
+      await togglePush();
+      if (S2.push.state === "on") {
+        toast("Notifications are on for this device.");
+        emit();
+      }
+    };
     if (link ? !(S2.loaded && pushOff() && !(onIOS() && !standalone())) || isWide2() : !notifyOnTop()) return null;
     return /* @__PURE__ */ a3("section", { id: "notify", class: link ? "notify notify-link" : "notify", "aria-labelledby": "notify-h", children: [
       /* @__PURE__ */ a3(Icon, { name: "bell" }),
@@ -2475,7 +2484,7 @@
         p3.note && p3.note.kind === "err" && /* @__PURE__ */ a3("p", { class: "fail-line", role: "alert", children: `${p3.note.lead} ${p3.note.text}` })
       ] }),
       /* @__PURE__ */ a3("div", { class: "notify-go", children: [
-        /* @__PURE__ */ a3(Btn, { class: "primary", busy: p3.busy, onClick: togglePush, "aria-describedby": "notify-what", "data-k": "notify-on", children: "Turn on" }),
+        /* @__PURE__ */ a3(Btn, { class: link ? "" : "primary", busy: p3.busy, onClick: turnOn, "aria-describedby": "notify-what", "data-k": "notify-on", children: "Turn on" }),
         /* @__PURE__ */ a3(Btn, { class: "quiet", "aria-label": "Not now", onClick: () => {
           saveSteps({ ...stepsState(), push: "skipped" });
           emit();
@@ -2586,33 +2595,35 @@
       /* @__PURE__ */ a3(Scope, { id: "scope-now" }),
       /* @__PURE__ */ a3(Bar, { home: true, side, children: [
         making.note("give-note"),
-        /* @__PURE__ */ a3("p", { class: "give-what", id: "give-what", children: [
-          /* @__PURE__ */ a3(Sr, { children: "Makes a link for your agent. Through it the agent can ask for " }),
-          d3.entitlements.length ? /* @__PURE__ */ a3($, { children: [
-            /* @__PURE__ */ a3(Icon, { name: "link" }),
-            /* @__PURE__ */ a3("b", { "data-x": "1", children: d3.entitlements.map(clean).join(", ") }),
-            /* @__PURE__ */ a3("span", { class: "askn", children: [
-              /* @__PURE__ */ a3("span", { class: "asks-signs", "aria-hidden": "true", children: Array.from({ length: d3.max_requests }, () => /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })) }),
-              /* @__PURE__ */ a3("span", { class: "asks-n", children: [
-                d3.max_requests,
-                " requests"
+        /* @__PURE__ */ a3("div", { class: "give-box", children: [
+          /* @__PURE__ */ a3("p", { class: "give-what", id: "give-what", children: [
+            /* @__PURE__ */ a3(Sr, { children: "Makes a link for your agent. Through it the agent can ask for " }),
+            d3.entitlements.length ? /* @__PURE__ */ a3($, { children: [
+              /* @__PURE__ */ a3(Icon, { name: "link" }),
+              /* @__PURE__ */ a3("b", { "data-x": "1", children: d3.entitlements.map(clean).join(", ") }),
+              /* @__PURE__ */ a3("span", { class: "askn", children: [
+                /* @__PURE__ */ a3("span", { class: "asks-signs", "aria-hidden": "true", children: Array.from({ length: d3.max_requests }, () => /* @__PURE__ */ a3("span", { children: /* @__PURE__ */ a3(Icon, { name: "agent" }) })) }),
+                /* @__PURE__ */ a3("span", { class: "asks-n", children: [
+                  d3.max_requests,
+                  " requests"
+                ] })
+              ] }),
+              /* @__PURE__ */ a3("span", { class: "give-t", children: [
+                /* @__PURE__ */ a3(Icon, { name: "clock" }),
+                "open ",
+                dur(parseDur(d3.valid))
               ] })
-            ] }),
-            /* @__PURE__ */ a3("span", { class: "give-t", children: [
-              /* @__PURE__ */ a3(Icon, { name: "clock" }),
-              "open ",
-              dur(parseDur(d3.valid))
+            ] }) : /* @__PURE__ */ a3($, { children: [
+              /* @__PURE__ */ a3(Icon, { name: "link" }),
+              /* @__PURE__ */ a3("span", { children: "choose what the link offers" })
             ] })
-          ] }) : /* @__PURE__ */ a3($, { children: [
-            /* @__PURE__ */ a3(Icon, { name: "link" }),
-            /* @__PURE__ */ a3("span", { children: "choose what the link offers" })
-          ] })
-        ] }),
-        /* @__PURE__ */ a3("div", { class: "tk-go", children: [
-          /* @__PURE__ */ a3(Btn, { id: "give-now", class: side || L2.need.length ? "" : "primary", busy: making.busy, off: making.busy, onClick: giveNow, "aria-describedby": "give-what", children: making.label || [/* @__PURE__ */ a3(Icon, { name: "link" }), /* @__PURE__ */ a3(Icon, { name: "arrow" }), /* @__PURE__ */ a3(Icon, { name: "robot" }), "New link"] }),
-          /* @__PURE__ */ a3("a", { class: "btn", href: "#give", id: "give", "aria-label": "Another link: choose what it offers and its limits", children: [
-            /* @__PURE__ */ a3(Icon, { name: "choose" }),
-            "Choose"
+          ] }),
+          /* @__PURE__ */ a3("div", { class: "tk-go", children: [
+            /* @__PURE__ */ a3(Btn, { id: "give-now", class: side || L2.need.length ? "" : "primary", busy: making.busy, off: making.busy, onClick: giveNow, "aria-describedby": "give-what", children: making.label || [/* @__PURE__ */ a3(Icon, { name: "link" }), /* @__PURE__ */ a3(Icon, { name: "arrow" }), /* @__PURE__ */ a3(Icon, { name: "robot" }), "New link"] }),
+            /* @__PURE__ */ a3("a", { class: "btn", href: "#give", id: "give", "aria-label": "Another link: choose what it offers and its limits", children: [
+              /* @__PURE__ */ a3(Icon, { name: "choose" }),
+              "Choose"
+            ] })
           ] })
         ] })
       ] })
@@ -2757,7 +2768,7 @@
     ] });
   }
   function End({ r: r3, u: u3 }) {
-    const { p: p3, when } = endOf(r3, at2), other = p3 && !isMe(p3) ? p3 : null;
+    const { p: p3, when } = endOf(r3, at2), other = p3 ? isMe(p3) ? "you" : p3 : null;
     return /* @__PURE__ */ a3("div", { class: "tk-time end result", role: "status", tabIndex: -1, "data-k": "result", children: [
       /* @__PURE__ */ a3(EndWord, { s: pastKey(r3), word: pastWord(r3), age: freshAge(u3, r3.status) }),
       " ",
